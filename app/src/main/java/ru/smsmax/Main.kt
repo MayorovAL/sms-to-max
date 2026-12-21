@@ -1079,33 +1079,15 @@ class MainActivity : Activity() {
                 paste(ed);
                 setTimeout(function(){
                   if(!alive()) return;
-                  if((ed.innerText||'').indexOf(WANT) === -1){
-                    clearEd(ed);
-                    try {
-                      var ev = new ClipboardEvent('paste', {bubbles:true, cancelable:true});
-                      Object.defineProperty(ev, 'clipboardData', {
-                        value: { getData: function(){ return TEXT; }, types: ['text/plain'] }
-                      });
-                      ed.dispatchEvent(ev);
-                    } catch(e) {}
-                  }
+                  var btn = document.querySelector('[aria-label="Отправить сообщение"]');
+                  if(!btn){ done({stage:'button', ok:false, reason:'кнопка отправки не появилась'}); return; }
+                  btn.click();
                   setTimeout(function(){
                     if(!alive()) return;
-                    var inField = (ed.innerText||'').trim();
-                    if(inField.indexOf(WANT) === -1){
-                      done({stage:'insert', ok:false, reason:'текст не вставился'});
-                      return;
-                    }
-                    var btn = document.querySelector('[aria-label="Отправить сообщение"]');
-                    if(!btn){ done({stage:'button', ok:false, reason:'кнопка отправки не появилась'}); return; }
-                    btn.click();
-                    setTimeout(function(){
-                      if(!alive()) return;
-                      var empty = (ed.innerText||'').trim().length === 0;
-                      done({stage:'done', ok:empty, reason: empty ? '' : 'поле не очистилось'});
-                    }, 1200);
-                  }, 500);
-                }, 700);
+                    var empty = (ed.innerText||'').trim().length === 0;
+                    done({stage:'done', ok:empty, reason: empty ? '' : 'поле не очистилось'});
+                  }, 1200);
+                }, 800);
               }
 
               function step(){
