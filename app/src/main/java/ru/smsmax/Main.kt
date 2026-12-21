@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -12,6 +14,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.provider.Telephony
 import android.text.InputType
 import android.text.method.ScrollingMovementMethod
@@ -44,6 +47,7 @@ object Prefs {
     const val KEY_SHOW_TIME = "show_time"
     const val KEY_PREFIX = "prefix"
     const val KEY_LAST_SENT = "last_sent"
+    const val KEY_ENABLED = "enabled"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -53,6 +57,7 @@ object Prefs {
     fun showFrom(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_SHOW_FROM, true)
     fun showTime(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_SHOW_TIME, false)
     fun prefix(ctx: Context): String = sp(ctx).getString(KEY_PREFIX, "") ?: ""
+    fun enabled(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_ENABLED, true)
 
     fun digits(s: String): String = s.filter { it.isDigit() }
 
@@ -244,6 +249,11 @@ class SmsReceiver : BroadcastReceiver() {
         val body = parts.joinToString("") { it.displayMessageBody ?: "" }
         val from = parts[0].displayOriginatingAddress ?: "неизвестный"
 
+        if (!Prefs.enabled(context)) {
+            Journal.add(context, "ВЫКЛЮЧЕНО", from, body)
+            return
+        }
+
         val targetChat: String
         val rule = Rules.match(context, from, body)
         when {
@@ -387,6 +397,7 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#333333"))
             setPadding(dp(8), dp(2), dp(8), dp(2))
             text = health()
+            setOnClickListener { toggleEnabled() }
         }
         root.addView(nowView)
 
@@ -402,6 +413,7 @@ class MainActivity : Activity() {
 
         askPermissions()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Prefs.enabled(this)) ForwardService.start(this)
         if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
         startTick()
     }
@@ -434,6 +446,7 @@ class MainActivity : Activity() {
     }
 
     private fun health(): String {
+        val state = if (Prefs.enabled(this)) "● ВКЛ" else "○ ВЫКЛ"
         val path = currentUrl.removePrefix("https://web.max.ru").ifEmpty { "—" }
         val last = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
             .getLong(Prefs.KEY_LAST_SENT, 0L)
@@ -445,11 +458,21 @@ class MainActivity : Activity() {
             }
         }
         val rules = Rules.all(this).size
-        return "MAX: " + path + " · отправлено: " + ago + " · правил: " + rules
+        return state + " · MAX: " + path + " · отправлено: " + ago +
+            " · правил: " + rules + "   (тап — вкл/выкл)"
     }
 
     private fun refreshHealth() {
         nowView?.text = health()
+    }
+
+    private fun toggleEnabled() {
+        val next = !Prefs.enabled(this)
+        getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(Prefs.KEY_ENABLED, next).apply()
+        refreshHealth()
+        toast(if (next) "Пересылка включена" else "Пересылка выключена")
+        if (next) ForwardService.start(this) else ForwardService.refresh(this)
     }
 
     private fun statusLine(): String =
@@ -1008,5 +1031,83 @@ class MainActivity : Activity() {
               });
             })();
         """.trimIndent()
+    }
+}
+
+// ---------------- сервис и автозапуск ----------------
+
+class ForwardService : Service() {
+
+    override fun onCreate() {
+        super.onCreate()
+        goForeground()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        goForeground()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun goForeground() {
+        try {
+            startForeground(NOTIF_ID, build())
+        } catch (e: Exception) {
+            // на части прошивок запуск в foreground ограничен
+        }
+    }
+
+    private fun build(): android.app.Notification {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Пересылка SMS", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val on = Prefs.enabled(this)
+        val pi = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            android.app.Notification.Builder(this, CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.Notification.Builder(this)
+        }
+        return builder
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle("SMS - MAX")
+            .setContentText(if (on) "Пересылка включена" else "Пересылка выключена")
+            .setOngoing(true)
+            .setContentIntent(pi)
+            .build()
+    }
+
+    companion object {
+        const val CHANNEL = "forward"
+        const val NOTIF_ID = 1001
+
+        fun start(ctx: Context) {
+            try {
+                val i = Intent(ctx, ForwardService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
+                else ctx.startService(i)
+            } catch (e: Exception) {
+            }
+        }
+
+        fun refresh(ctx: Context) {
+            try {
+                ctx.startService(Intent(ctx, ForwardService::class.java))
+            } catch (e: Exception) {
+            }
+        }
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (Prefs.enabled(context)) ForwardService.start(context)
     }
 }
