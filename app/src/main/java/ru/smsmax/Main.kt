@@ -15,6 +15,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Telephony
 import android.text.InputType
 import android.text.method.ScrollingMovementMethod
@@ -337,6 +338,7 @@ class MainActivity : Activity() {
     private var chatId: String = ""
     private var busy = false
     private var busySince: Long = 0L
+    private var wake: PowerManager.WakeLock? = null
     private var currentUrl = ""
     private var pendingFromQueue: PendingSms? = null
     private var pendingBody: String? = null
@@ -432,7 +434,37 @@ class MainActivity : Activity() {
     fun onNewSms() {
         runOnUiThread {
             if (::web.isInitialized) web.resumeTimers()
+            wakeUp()
             drain()
+        }
+    }
+
+    /**
+     * MIUI замораживает приложение, когда гаснет экран: WebView перестаёт
+     * исполнять JS, и отправка молча не происходит. Будим экран на время
+     * отправки — потом он гаснет сам.
+     */
+    private fun wakeUp() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (wake == null) {
+                wake = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "smsmax:send"
+                )
+                wake?.setReferenceCounted(false)
+            }
+            wake?.acquire(60_000L)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun sleepAgain() {
+        try {
+            if (wake?.isHeld == true) wake?.release()
+        } catch (e: Exception) {
         }
     }
 
@@ -825,6 +857,8 @@ class MainActivity : Activity() {
             // Сторож: если ответ из браузера не пришёл, не висим вечно.
             if (System.currentTimeMillis() - busySince > 45_000L) {
                 log.text = "Сброс зависшей отправки, пробую снова"
+                // Гасим старую попытку в странице, иначе она допишет текст поверх новой.
+                web.evaluateJavascript("window.__seq = (window.__seq || 0) + 1;", null)
                 busy = false
                 pendingFromQueue = null
                 pendingBody = null
@@ -833,7 +867,10 @@ class MainActivity : Activity() {
             }
         }
         val items = Queue.all(this)
-        if (items.isEmpty()) return
+        if (items.isEmpty()) {
+            sleepAgain()
+            return
+        }
 
         val first = items.first()
         val target = first.chat.ifEmpty { chatId }
@@ -924,7 +961,10 @@ class MainActivity : Activity() {
         pendingFromQueue = null
         busy = false
         refreshHealth()
-        web.postDelayed({ drain() }, if (ok) 500L else 60_000L)
+        web.postDelayed({
+            drain()
+            if (Queue.all(this).isEmpty()) sleepAgain()
+        }, if (ok) 500L else 60_000L)
     }
 
     private fun probe() {
@@ -1005,19 +1045,42 @@ class MainActivity : Activity() {
               function done(o){ try { B.onResult(JSON.stringify(o)); } catch(e){} }
 
               var TEXT = '__TEXT__';
+              var WANT = TEXT.trim();
+              var SEQ = (window.__seq || 0) + 1;
+              window.__seq = SEQ;
+              function alive(){ return window.__seq === SEQ; }
+
               var tries = 0;
               var LIMIT = 80;
 
-              function insert(ed){
+              // Поле чистим перед вставкой: иначе текст копится с прошлой попытки.
+              function clearEd(ed){
                 ed.focus();
+                try {
+                  var sel = window.getSelection();
+                  var r = document.createRange();
+                  r.selectNodeContents(ed);
+                  sel.removeAllRanges();
+                  sel.addRange(r);
+                  document.execCommand('delete');
+                } catch(e) {}
+              }
+
+              function paste(ed){
                 try {
                   var dt = new DataTransfer();
                   dt.setData('text/plain', TEXT);
                   ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles:true, cancelable:true}));
                 } catch(e) {}
+              }
 
+              function insert(ed){
+                clearEd(ed);
+                paste(ed);
                 setTimeout(function(){
-                  if(!(ed.innerText||'').trim().length){
+                  if(!alive()) return;
+                  if((ed.innerText||'').indexOf(WANT) === -1){
+                    clearEd(ed);
                     try {
                       var ev = new ClipboardEvent('paste', {bubbles:true, cancelable:true});
                       Object.defineProperty(ev, 'clipboardData', {
@@ -1027,10 +1090,17 @@ class MainActivity : Activity() {
                     } catch(e) {}
                   }
                   setTimeout(function(){
+                    if(!alive()) return;
+                    var inField = (ed.innerText||'').trim();
+                    if(inField.indexOf(WANT) === -1){
+                      done({stage:'insert', ok:false, reason:'текст не вставился'});
+                      return;
+                    }
                     var btn = document.querySelector('[aria-label="Отправить сообщение"]');
                     if(!btn){ done({stage:'button', ok:false, reason:'кнопка отправки не появилась'}); return; }
                     btn.click();
                     setTimeout(function(){
+                      if(!alive()) return;
                       var empty = (ed.innerText||'').trim().length === 0;
                       done({stage:'done', ok:empty, reason: empty ? '' : 'поле не очистилось'});
                     }, 1200);
@@ -1039,6 +1109,7 @@ class MainActivity : Activity() {
               }
 
               function step(){
+                if(!alive()) return;
                 var ed = document.querySelector('[data-lexical-editor="true"]');
                 if(ed){ insert(ed); return; }
                 if(++tries > LIMIT){
