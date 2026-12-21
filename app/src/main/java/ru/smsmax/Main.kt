@@ -22,6 +22,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,6 +30,9 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // ---------------- настройки и фильтр ----------------
 
@@ -37,17 +41,19 @@ object Prefs {
     const val KEY_CHAT = "chat_id"
     const val KEY_FROM = "filter_from"
     const val KEY_TEXT = "filter_text"
+    const val KEY_SHOW_FROM = "show_from"
+    const val KEY_SHOW_TIME = "show_time"
+    const val KEY_PREFIX = "prefix"
     const val DEFAULT_CHAT = "84897906"
 
-    fun chat(ctx: Context): String =
-        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-            .getString(KEY_CHAT, DEFAULT_CHAT) ?: DEFAULT_CHAT
+    private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
-    fun filterFrom(ctx: Context): String =
-        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString(KEY_FROM, "") ?: ""
-
-    fun filterText(ctx: Context): String =
-        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString(KEY_TEXT, "") ?: ""
+    fun chat(ctx: Context): String = sp(ctx).getString(KEY_CHAT, DEFAULT_CHAT) ?: DEFAULT_CHAT
+    fun filterFrom(ctx: Context): String = sp(ctx).getString(KEY_FROM, "") ?: ""
+    fun filterText(ctx: Context): String = sp(ctx).getString(KEY_TEXT, "") ?: ""
+    fun showFrom(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_SHOW_FROM, true)
+    fun showTime(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_SHOW_TIME, false)
+    fun prefix(ctx: Context): String = sp(ctx).getString(KEY_PREFIX, "") ?: ""
 
     fun digits(s: String): String = s.filter { it.isDigit() }
 
@@ -162,11 +168,8 @@ class SmsReceiver : BroadcastReceiver() {
         )
         notifyCaught(context, from, body)
 
-        // Главное: будим живое окно приложения. Иначе на Android 10 сообщение
-        // будет лежать в очереди до тех пор, пока человек сам не откроет приложение.
         MainActivity.current?.onNewSms()
 
-        // Резерв: если окно закрыто, пытаемся его поднять (может быть заблокировано системой).
         try {
             context.startActivity(
                 Intent(context, MainActivity::class.java)
@@ -279,7 +282,7 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(12, 6, 12, 6)
             movementMethod = ScrollingMovementMethod()
-            text = "v3 · " + statusLine()
+            text = "v4 · " + statusLine()
         }
         root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(110)))
 
@@ -299,7 +302,6 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    /** Вызывается из SmsReceiver в момент прихода SMS. */
     fun onNewSms() {
         runOnUiThread {
             if (::web.isInitialized) web.resumeTimers()
@@ -319,7 +321,8 @@ class MainActivity : Activity() {
     private fun statusLine(): String =
         "Чат " + chatId +
             " · от: " + Prefs.filterFrom(this).ifEmpty { "все" } +
-            " · текст: " + Prefs.filterText(this).ifEmpty { "любой" }
+            " · текст: " + Prefs.filterText(this).ifEmpty { "любой" } +
+            " · шапка: " + if (Prefs.showFrom(this) || Prefs.showTime(this)) "да" else "нет"
 
     private fun isHere(id: String): Boolean = currentUrl.endsWith("/" + id)
 
@@ -336,6 +339,7 @@ class MainActivity : Activity() {
                 text = t
                 textSize = 11f
                 setTextColor(Color.DKGRAY)
+                setPadding(0, dp(8), 0, 0)
             })
         }
 
@@ -352,6 +356,18 @@ class MainActivity : Activity() {
             setText(Prefs.filterText(this@MainActivity))
             hint = "например Госуслуги или пусто"
         }
+        val cbFrom = CheckBox(this).apply {
+            text = "Добавлять строку «SMS от …»"
+            isChecked = Prefs.showFrom(this@MainActivity)
+        }
+        val cbTime = CheckBox(this).apply {
+            text = "Добавлять время"
+            isChecked = Prefs.showTime(this@MainActivity)
+        }
+        val prefixIn = EditText(this).apply {
+            setText(Prefs.prefix(this@MainActivity))
+            hint = "необязательно, первая строка"
+        }
 
         label("ID чата MAX")
         box.addView(idIn)
@@ -359,8 +375,14 @@ class MainActivity : Activity() {
         box.addView(fromIn)
         label("Только если текст содержит")
         box.addView(textIn)
+
+        label("Как выглядит сообщение")
+        box.addView(cbFrom)
+        box.addView(cbTime)
+        box.addView(prefixIn)
+
         box.addView(TextView(this).apply {
-            text = "Пустое поле = без ограничения. Оба условия работают вместе."
+            text = "Снимите галки — уйдёт только сам текст SMS. Пустые фильтры = без ограничения."
             textSize = 10f
             setTextColor(Color.GRAY)
             setPadding(0, dp(6), 0, 0)
@@ -376,6 +398,9 @@ class MainActivity : Activity() {
                     .putString(Prefs.KEY_CHAT, newId)
                     .putString(Prefs.KEY_FROM, fromIn.text.toString().trim())
                     .putString(Prefs.KEY_TEXT, textIn.text.toString().trim())
+                    .putBoolean(Prefs.KEY_SHOW_FROM, cbFrom.isChecked)
+                    .putBoolean(Prefs.KEY_SHOW_TIME, cbTime.isChecked)
+                    .putString(Prefs.KEY_PREFIX, prefixIn.text.toString())
                     .apply()
                 log.text = "Сохранено. " + statusLine()
                 if (!isHere(newId)) openChat(newId) else drain()
@@ -430,7 +455,16 @@ class MainActivity : Activity() {
         web.evaluateJavascript(js, null)
     }
 
-    private fun format(s: PendingSms): String = "SMS от " + s.from + "\n" + s.text
+    /** Шапка сообщения зависит от настроек: префикс, отправитель, время. */
+    private fun format(s: PendingSms): String {
+        val sb = StringBuilder()
+        val prefix = Prefs.prefix(this)
+        if (prefix.isNotEmpty()) sb.append(prefix).append("\n")
+        if (Prefs.showFrom(this)) sb.append("SMS от ").append(s.from).append("\n")
+        if (Prefs.showTime(this)) sb.append(TIME_FMT.format(Date(s.receivedAt))).append("\n")
+        sb.append(s.text)
+        return sb.toString()
+    }
 
     private fun onBridgeResult(payload: String) {
         val o = try {
@@ -510,12 +544,13 @@ class MainActivity : Activity() {
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
     companion object {
-        /** Живое окно приложения — чтобы приёмник SMS мог сразу запустить отправку. */
         @Volatile
         var current: MainActivity? = null
 
         private const val SAVED_ID = "0"
         private const val MAX_ATTEMPTS = 3
+
+        private val TIME_FMT = SimpleDateFormat("HH:mm dd.MM", Locale.getDefault())
 
         private const val BRIDGE = "AndroidBridge"
         private const val DESKTOP_UA =
