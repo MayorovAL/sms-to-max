@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Telephony
+import android.text.InputType
 import android.text.method.ScrollingMovementMethod
 import android.util.TypedValue
 import android.view.ViewGroup
@@ -20,6 +21,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -169,15 +171,19 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var log: TextView
+    private lateinit var chatIdInput: EditText
 
+    private var chatId: String = DEFAULT_CHAT
     private var busy = false
     private var currentUrl = ""
     private var pendingFromQueue: PendingSms? = null
-    private var pendingTitle: String? = null
     private var pendingBody: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        chatId = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_CHAT, DEFAULT_CHAT) ?: DEFAULT_CHAT
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
@@ -192,17 +198,27 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     currentUrl = url ?: ""
                     if (!currentUrl.contains("max.ru")) return
-                    if (pendingTitle != null) injectNow() else drain()
+                    if (pendingBody != null) injectNow() else drain()
                 }
             }
         }
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        chatIdInput = EditText(this).apply {
+            setText(chatId)
+            textSize = 12f
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setHint("ID чата")
+        }
+        chatRow.addView(chatIdInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3f))
+        chatRow.addView(btn("OK") { applyChat() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(chatRow)
+
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         bar.addView(btn("Чат") {
-            pendingTitle = null
             pendingBody = null
-            openChat(CHAT_ID)
+            openChat(chatId)
         })
         bar.addView(btn("Очередь") { drain() })
         bar.addView(btn("Тест") { selfTest() })
@@ -215,19 +231,35 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(12, 8, 12, 8)
             movementMethod = ScrollingMovementMethod()
-            text = "Готов. Ждём SMS."
+            text = "Готов. Чат: " + chatId
         }
-        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)))
+        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(130)))
 
         askPermissions()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        openChat(CHAT_ID)
+        openChat(chatId)
+    }
+
+    // ---------- настройки ----------
+
+    private fun applyChat() {
+        val v = chatIdInput.text.toString().trim()
+        if (v.isEmpty()) {
+            toast("Пустой ID чата")
+            return
+        }
+        chatId = v
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_CHAT, v).apply()
+        pendingBody = null
+        busy = false
+        log.text = "Чат переключён на " + v
+        openChat(v)
     }
 
     // ---------- отправка ----------
 
-    private fun openChat(chatId: String) {
-        web.loadUrl("https://web.max.ru/" + chatId)
+    private fun openChat(id: String) {
+        web.loadUrl("https://web.max.ru/" + id)
     }
 
     private fun drain() {
@@ -238,13 +270,13 @@ class MainActivity : Activity() {
         val first = items.first()
         busy = true
         pendingFromQueue = first
-        log.text = "Отправляю SMS от " + first.from + "…"
-        pendingTitle = CHAT_TITLE
         pendingBody = format(first)
+        log.text = "Отправляю SMS от " + first.from + "…"
 
-        if (!currentUrl.contains("/" + CHAT_ID)) openChat(CHAT_ID) else injectNow()
+        if (!currentUrl.contains("/" + chatId)) openChat(chatId) else injectNow()
     }
 
+    /** Самопроверка через «Избранное» (id 0) — там сообщение видит только владелец. */
     private fun selfTest() {
         if (busy) {
             toast("Занято")
@@ -252,20 +284,16 @@ class MainActivity : Activity() {
         }
         busy = true
         pendingFromQueue = null
-        log.text = "Тест: открываю «Избранное»…"
-        pendingTitle = "Избранное"
         pendingBody = "ТЕСТ SMS→MAX " + System.currentTimeMillis()
+        log.text = "Тест: открываю «Избранное»…"
         openChat(SAVED_ID)
     }
 
     private fun injectNow() {
-        val title = pendingTitle ?: return
         val body = pendingBody ?: return
-        pendingTitle = null
         pendingBody = null
         val js = SEND_JS
             .replace("__BRIDGE__", BRIDGE)
-            .replace("__TITLE__", escape(title))
             .replace("__TEXT__", escape(body))
         web.evaluateJavascript(js, null)
     }
@@ -349,8 +377,9 @@ class MainActivity : Activity() {
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
     companion object {
-        private const val CHAT_ID = "84897906"
-        private const val CHAT_TITLE = "Планета Связи"
+        private const val PREFS = "settings"
+        private const val KEY_CHAT = "chat_id"
+        private const val DEFAULT_CHAT = "84897906"
         private const val SAVED_ID = "0"
         private const val MAX_ATTEMPTS = 3
 
@@ -359,13 +388,16 @@ class MainActivity : Activity() {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
+        /**
+         * Ждём появления редактора (до 20 с), вставляем текст событием paste
+         * (иначе Lexical его не увидит), жмём кнопку и проверяем очистку поля.
+         */
         private val SEND_JS = """
             (function(){
               var B = window.__BRIDGE__;
               function done(o){ try { B.onResult(JSON.stringify(o)); } catch(e){} }
 
               var TEXT = '__TEXT__';
-              var WANT = '__TITLE__';
               var tries = 0;
               var LIMIT = 80;
 
@@ -401,13 +433,9 @@ class MainActivity : Activity() {
 
               function step(){
                 var ed = document.querySelector('[data-lexical-editor="true"]');
-                var h2 = document.querySelector('h2');
-                var title = h2 ? (h2.textContent||'').trim() : '';
-
-                if(ed && title.indexOf(WANT) !== -1){ insert(ed); return; }
+                if(ed){ insert(ed); return; }
                 if(++tries > LIMIT){
-                  if(!ed){ done({stage:'editor', ok:false, reason:'поле ввода не появилось за 20 с'}); }
-                  else { done({stage:'title', ok:false, reason:'открыт другой чат: ' + title}); }
+                  done({stage:'editor', ok:false, reason:'поле ввода не появилось за 20 с'});
                   return;
                 }
                 setTimeout(step, 250);
