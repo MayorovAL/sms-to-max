@@ -940,14 +940,16 @@ class MainActivity : Activity() {
             if (System.currentTimeMillis() - busySince > 45_000L) {
                 log.text = "Сброс: перезагружаю страницу MAX"
                 Log.w(TAG, "watchdog: отправка зависла, перезагружаю страницу")
+                val head = Queue.all(this).firstOrNull()
+                val retry = head?.chat?.ifEmpty { chatId } ?: chatId
                 // Гасим старую попытку в странице, иначе она допишет текст поверх новой.
                 web.evaluateJavascript("window.__seq = (window.__seq || 0) + 1;", null)
                 busy = false
                 pendingFromQueue = null
                 pendingBody = null
-                // Перезагрузка пересоздаёт рендерер: если его заморозила система,
-                // это единственный способ оживить страницу.
-                web.reload()
+                // Грузим именно нужный чат: перезагрузка текущей страницы могла
+                // вернуть список чатов вместо диалога.
+                if (retry.isNotEmpty()) openChat(retry) else web.reload()
                 return
             } else {
                 return
@@ -974,13 +976,10 @@ class MainActivity : Activity() {
         pendingBody = format(first)
         Log.i(TAG, "drain: беру SMS от " + first.from + " -> чат " + target)
 
-        if (!isHere(target)) {
-            log.text = "Открываю чат " + target + " для SMS от " + first.from + "…"
-            openChat(target)
-        } else {
-            log.text = "Отправляю SMS от " + first.from + "…"
-            injectNow()
-        }
+        // Всегда грузим чат заново: страница могла «уехать» на список чатов,
+        // хотя адрес в строке остался прежним. Один лишний шаг — зато надёжно.
+        log.text = "Открываю чат " + target + " для SMS от " + first.from + "…"
+        openChat(target)
     }
 
     private fun selfTest() {
