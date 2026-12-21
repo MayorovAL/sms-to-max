@@ -51,7 +51,6 @@ data class PendingSms(
     }
 }
 
-/** Простая очередь на SharedPreferences: SMS не теряются при перезагрузке. */
 object Queue {
     private const val PREF = "outbox"
     private const val KEY = "items"
@@ -116,7 +115,6 @@ class SmsReceiver : BroadcastReceiver() {
         val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
         if (parts.isEmpty()) return
 
-        // Длинное SMS приходит частями — склеиваем, иначе сообщение развалится.
         val body = parts.joinToString("") { it.displayMessageBody ?: "" }
         val from = parts[0].displayOriginatingAddress ?: "неизвестный"
 
@@ -167,14 +165,6 @@ class SmsReceiver : BroadcastReceiver() {
 
 // ---------------- экран ----------------
 
-/**
- * Киоск над веб-версией MAX. Проверено на живом web.max.ru (декабрь 2026):
- *  - ID чата есть в адресе: web.max.ru/<id>, «Избранное» = web.max.ru/0
- *  - поле ввода: [data-lexical-editor="true"] (редактор Lexical)
- *  - прямую запись текста Lexical игнорирует, работает эмуляция вставки
- *  - кнопка отправки появляется при непустом поле: aria-label="Отправить сообщение"
- *  - заголовок чата: <h2>Окно чата с <название></h2>
- */
 class MainActivity : Activity() {
 
     private lateinit var web: WebView
@@ -183,6 +173,8 @@ class MainActivity : Activity() {
     private var busy = false
     private var currentUrl = ""
     private var pendingFromQueue: PendingSms? = null
+    private var pendingTitle: String? = null
+    private var pendingBody: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -199,14 +191,19 @@ class MainActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     currentUrl = url ?: ""
-                    if (currentUrl.contains("max.ru")) drain()
+                    if (!currentUrl.contains("max.ru")) return
+                    if (pendingTitle != null) injectNow() else drain()
                 }
             }
         }
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bar.addView(btn("Чат") { openChat(CHAT_ID) })
+        bar.addView(btn("Чат") {
+            pendingTitle = null
+            pendingBody = null
+            openChat(CHAT_ID)
+        })
         bar.addView(btn("Очередь") { drain() })
         bar.addView(btn("Тест") { selfTest() })
         bar.addView(btn("Проба") { probe() })
@@ -215,12 +212,12 @@ class MainActivity : Activity() {
         log = TextView(this).apply {
             setBackgroundColor(Color.parseColor("#101010"))
             setTextColor(Color.parseColor("#00E676"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-            setPadding(12, 12, 12, 12)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setPadding(12, 8, 12, 8)
             movementMethod = ScrollingMovementMethod()
             text = "Готов. Ждём SMS."
         }
-        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(200)))
+        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)))
 
         askPermissions()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -238,19 +235,16 @@ class MainActivity : Activity() {
         val items = Queue.all(this)
         if (items.isEmpty()) return
 
-        if (!currentUrl.contains("/" + CHAT_ID)) {
-            openChat(CHAT_ID)
-            return
-        }
-
         val first = items.first()
         busy = true
         pendingFromQueue = first
         log.text = "Отправляю SMS от " + first.from + "…"
-        inject(CHAT_TITLE, format(first))
+        pendingTitle = CHAT_TITLE
+        pendingBody = format(first)
+
+        if (!currentUrl.contains("/" + CHAT_ID)) openChat(CHAT_ID) else injectNow()
     }
 
-    /** Самопроверка через «Избранное» — там сообщение видит только владелец. */
     private fun selfTest() {
         if (busy) {
             toast("Занято")
@@ -258,18 +252,20 @@ class MainActivity : Activity() {
         }
         busy = true
         pendingFromQueue = null
-        currentUrl = ""
         log.text = "Тест: открываю «Избранное»…"
+        pendingTitle = "Избранное"
+        pendingBody = "ТЕСТ SMS→MAX " + System.currentTimeMillis()
         openChat(SAVED_ID)
-        web.postDelayed({
-            inject("Избранное", "ТЕСТ SMS→MAX " + System.currentTimeMillis())
-        }, 2500)
     }
 
-    private fun inject(expectedTitle: String, body: String) {
+    private fun injectNow() {
+        val title = pendingTitle ?: return
+        val body = pendingBody ?: return
+        pendingTitle = null
+        pendingBody = null
         val js = SEND_JS
             .replace("__BRIDGE__", BRIDGE)
-            .replace("__TITLE__", escape(expectedTitle))
+            .replace("__TITLE__", escape(title))
             .replace("__TEXT__", escape(body))
         web.evaluateJavascript(js, null)
     }
@@ -302,8 +298,6 @@ class MainActivity : Activity() {
 
         pendingFromQueue = null
         busy = false
-
-        // Успех — сразу следующее. Сбой — пауза, чтобы не молотить вхолостую.
         web.postDelayed({ drain() }, if (ok) 800L else 60000L)
     }
 
@@ -355,7 +349,6 @@ class MainActivity : Activity() {
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
     companion object {
-        /** Чат, куда складываем заявки. */
         private const val CHAT_ID = "84897906"
         private const val CHAT_TITLE = "Планета Связи"
         private const val SAVED_ID = "0"
@@ -370,23 +363,17 @@ class MainActivity : Activity() {
             (function(){
               var B = window.__BRIDGE__;
               function done(o){ try { B.onResult(JSON.stringify(o)); } catch(e){} }
-              try {
-                var ed = document.querySelector('[data-lexical-editor="true"]');
-                if(!ed){ done({stage:'editor', ok:false, reason:'поле ввода не найдено (не залогинены?)'}); return; }
 
-                var h2 = document.querySelector('h2');
-                var title = h2 ? (h2.textContent||'').trim() : '';
-                if(title.indexOf('__TITLE__') === -1){
-                  done({stage:'title', ok:false, reason:'открыт другой чат: ' + title});
-                  return;
-                }
+              var TEXT = '__TEXT__';
+              var WANT = '__TITLE__';
+              var tries = 0;
+              var LIMIT = 80;
 
-                var text = '__TEXT__';
+              function insert(ed){
                 ed.focus();
-
                 try {
                   var dt = new DataTransfer();
-                  dt.setData('text/plain', text);
+                  dt.setData('text/plain', TEXT);
                   ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles:true, cancelable:true}));
                 } catch(e) {}
 
@@ -395,7 +382,7 @@ class MainActivity : Activity() {
                     try {
                       var ev = new ClipboardEvent('paste', {bubbles:true, cancelable:true});
                       Object.defineProperty(ev, 'clipboardData', {
-                        value: { getData: function(){ return text; }, types: ['text/plain'] }
+                        value: { getData: function(){ return TEXT; }, types: ['text/plain'] }
                       });
                       ed.dispatchEvent(ev);
                     } catch(e) {}
@@ -407,12 +394,26 @@ class MainActivity : Activity() {
                     setTimeout(function(){
                       var empty = (ed.innerText||'').trim().length === 0;
                       done({stage:'done', ok:empty, reason: empty ? '' : 'поле не очистилось'});
-                    }, 900);
+                    }, 1200);
                   }, 500);
-                }, 650);
-              } catch(e) {
-                done({stage:'exception', ok:false, reason:String(e)});
+                }, 700);
               }
+
+              function step(){
+                var ed = document.querySelector('[data-lexical-editor="true"]');
+                var h2 = document.querySelector('h2');
+                var title = h2 ? (h2.textContent||'').trim() : '';
+
+                if(ed && title.indexOf(WANT) !== -1){ insert(ed); return; }
+                if(++tries > LIMIT){
+                  if(!ed){ done({stage:'editor', ok:false, reason:'поле ввода не появилось за 20 с'}); }
+                  else { done({stage:'title', ok:false, reason:'открыт другой чат: ' + title}); }
+                  return;
+                }
+                setTimeout(step, 250);
+              }
+
+              step();
             })();
         """.trimIndent()
 
