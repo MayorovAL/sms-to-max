@@ -426,6 +426,7 @@ class MainActivity : Activity() {
 
         askPermissions()
         askBattery()
+        askOverlay()
         applyScreenMode()
         if (Prefs.enabled(this)) ForwardService.start(this)
         if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
@@ -445,6 +446,18 @@ class MainActivity : Activity() {
     fun onNewSms() {
         runOnUiThread {
             Log.i(TAG, "onNewSms: новое SMS, бужу экран")
+            // Без права «поверх других приложений» окно остаётся за локскрином,
+            // WebView считается невидимым и рендерер замерзает.
+            try {
+                if (!hasWindowFocus()) {
+                    startActivity(
+                        Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "не смог поднять окно: " + e.message)
+            }
             if (::web.isInitialized) web.resumeTimers()
             wakeUp()
             drain()
@@ -543,6 +556,23 @@ class MainActivity : Activity() {
             startActivity(
                 Intent(
                     android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.parse("package:" + packageName)
+                )
+            )
+        } catch (e: Exception) {
+        }
+    }
+
+    /** Право «поверх других приложений» — единственный способ поднимать окно из фона. */
+    private fun askOverlay() {
+        try {
+            if (android.provider.Settings.canDrawOverlays(this)) return
+            val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean("asked_overlay", false)) return
+            prefs.edit().putBoolean("asked_overlay", true).apply()
+            startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     android.net.Uri.parse("package:" + packageName)
                 )
             )
