@@ -50,6 +50,7 @@ object Prefs {
     const val KEY_PREFIX = "prefix"
     const val KEY_LAST_SENT = "last_sent"
     const val KEY_ENABLED = "enabled"
+    const val KEY_KEEP_SCREEN = "keep_screen"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -60,6 +61,7 @@ object Prefs {
     fun showTime(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_SHOW_TIME, false)
     fun prefix(ctx: Context): String = sp(ctx).getString(KEY_PREFIX, "") ?: ""
     fun enabled(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_ENABLED, true)
+    fun keepScreen(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_KEEP_SCREEN, true)
 
     fun digits(s: String): String = s.filter { it.isDigit() }
 
@@ -424,7 +426,7 @@ class MainActivity : Activity() {
 
         askPermissions()
         askBattery()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyScreenMode()
         if (Prefs.enabled(this)) ForwardService.start(this)
         if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
         startTick()
@@ -507,6 +509,18 @@ class MainActivity : Activity() {
 
     private fun refreshHealth() {
         nowView?.text = health()
+    }
+
+    /**
+     * Для киоска экран выгоднее держать включённым: пока он горит, MIUI не
+     * морозит WebView. Гасить экран имеет смысл только ночью.
+     */
+    private fun applyScreenMode() {
+        if (Prefs.keepScreen(this)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun toggleEnabled() {
@@ -843,6 +857,10 @@ class MainActivity : Activity() {
             setText(Prefs.prefix(this@MainActivity))
             hint = "первая строка, необязательно"
         }
+        val cbScreen = CheckBox(this).apply {
+            text = "Не гасить экран (надёжнее для киоска)"
+            isChecked = Prefs.keepScreen(this@MainActivity)
+        }
 
         box.addView(TextView(this).apply {
             text = "Куда пересылать — в «Правилах». Здесь только внешний вид сообщения."
@@ -853,6 +871,7 @@ class MainActivity : Activity() {
         box.addView(cbFrom)
         box.addView(cbTime)
         box.addView(prefixIn)
+        box.addView(cbScreen)
 
         box.addView(TextView(this).apply {
             text = "Снимите обе галки — уйдёт только текст SMS."
@@ -869,7 +888,9 @@ class MainActivity : Activity() {
                     .putBoolean(Prefs.KEY_SHOW_FROM, cbFrom.isChecked)
                     .putBoolean(Prefs.KEY_SHOW_TIME, cbTime.isChecked)
                     .putString(Prefs.KEY_PREFIX, prefixIn.text.toString())
+                    .putBoolean(Prefs.KEY_KEEP_SCREEN, cbScreen.isChecked)
                     .apply()
+                applyScreenMode()
                 log.text = "Вид сохранён"
             }
             .setNegativeButton("Отмена", null)
@@ -1235,5 +1256,16 @@ class ForwardService : Service() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (Prefs.enabled(context)) ForwardService.start(context)
+        // Для режима «экран всегда включён» окно должно подняться само:
+        // без него нет ни WebView, ни отправки.
+        if (Prefs.keepScreen(context)) {
+            try {
+                context.startActivity(
+                    Intent(context, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (e: Exception) {
+            }
+        }
     }
 }
