@@ -692,7 +692,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-        })
+        }, LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(chatRow)
         label("Отправитель содержит")
         box.addView(fromIn)
