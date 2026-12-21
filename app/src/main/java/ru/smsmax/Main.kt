@@ -30,11 +30,12 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// ---------------- настройки и фильтр ----------------
+// ---------------- настройки ----------------
 
 object Prefs {
     const val NAME = "settings"
@@ -44,6 +45,7 @@ object Prefs {
     const val KEY_SHOW_FROM = "show_from"
     const val KEY_SHOW_TIME = "show_time"
     const val KEY_PREFIX = "prefix"
+    const val KEY_LAST_SENT = "last_sent"
     const val DEFAULT_CHAT = "84897906"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -65,6 +67,38 @@ object Prefs {
         if (wantText.isNotEmpty() && !body.contains(wantText, ignoreCase = true)) return false
 
         return true
+    }
+}
+
+// ---------------- журнал ----------------
+
+object Journal {
+    private const val PREF = "journal"
+    private const val KEY = "items"
+    private const val LIMIT = 300
+    private val FMT = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
+
+    fun all(ctx: Context): List<String> {
+        val raw = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, null)
+            ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { arr.getString(it) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun add(ctx: Context, kind: String, from: String, text: String) {
+        val list = all(ctx).toMutableList()
+        val preview = text.replace("\n", " ").let { if (it.length > 60) it.take(60) + "…" else it }
+        list.add(FMT.format(Date()) + "  " + kind + "  " + from + ": " + preview)
+        while (list.size > LIMIT) list.removeAt(0)
+
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .edit().putString(KEY, arr.toString()).apply()
     }
 }
 
@@ -160,7 +194,11 @@ class SmsReceiver : BroadcastReceiver() {
         val body = parts.joinToString("") { it.displayMessageBody ?: "" }
         val from = parts[0].displayOriginatingAddress ?: "неизвестный"
 
-        if (!Prefs.passes(context, from, body)) return
+        if (!Prefs.passes(context, from, body)) {
+            Journal.add(context, "ПРОПУЩЕНО", from, body)
+            return
+        }
+        Journal.add(context, "ПРИНЯТО", from, body)
 
         Queue.add(
             context,
@@ -241,7 +279,7 @@ class MainActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     currentUrl = url ?: ""
-                    nowView?.text = "открыто: " + currentUrl.removePrefix("https://")
+                    refreshHealth()
                     if (!currentUrl.contains("max.ru")) return
                     if (pendingBody != null) injectNow() else drain()
                 }
@@ -249,30 +287,37 @@ class MainActivity : Activity() {
         }
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun row(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
-        fun cell(title: String, action: () -> Unit) {
+        fun add(bar: LinearLayout, title: String, action: () -> Unit) {
             bar.addView(
                 btn(title, action),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
         }
 
-        cell("Настр.") { showSettings() }
-        cell("Чат") {
+        val bar1 = row()
+        add(bar1, "Настр.") { showSettings() }
+        add(bar1, "ID") { grabId() }
+        add(bar1, "Чат") {
             pendingBody = null
             openChat(chatId)
         }
-        cell("Очередь") { drain() }
-        cell("Тест") { selfTest() }
-        cell("Проба") { probe() }
-        root.addView(bar)
+        add(bar1, "Журнал") { showJournal() }
+        root.addView(bar1)
+
+        val bar2 = row()
+        add(bar2, "Очередь") { drain() }
+        add(bar2, "Тест") { selfTest() }
+        add(bar2, "Проба") { probe() }
+        bar2.addView(TextView(this), LinearLayout.LayoutParams(0, 1, 1f))
+        root.addView(bar2)
 
         nowView = TextView(this).apply {
             textSize = 9f
-            setTextColor(Color.parseColor("#555555"))
-            setPadding(dp(8), 0, dp(8), 0)
-            text = "открыто: web.max.ru/" + chatId
+            setTextColor(Color.parseColor("#333333"))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            text = health()
         }
         root.addView(nowView)
 
@@ -282,9 +327,9 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(12, 6, 12, 6)
             movementMethod = ScrollingMovementMethod()
-            text = "v4 · " + statusLine()
+            text = "v5 · " + statusLine()
         }
-        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(110)))
+        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100)))
 
         askPermissions()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -313,9 +358,30 @@ class MainActivity : Activity() {
         web.postDelayed(object : Runnable {
             override fun run() {
                 drain()
+                refreshHealth()
                 web.postDelayed(this, 20_000L)
             }
         }, 20_000L)
+    }
+
+    // ---------- индикатор ----------
+
+    private fun health(): String {
+        val path = currentUrl.removePrefix("https://web.max.ru").ifEmpty { "—" }
+        val last = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+            .getLong(Prefs.KEY_LAST_SENT, 0L)
+        val ago = when {
+            last == 0L -> "не было"
+            else -> {
+                val m = (System.currentTimeMillis() - last) / 60_000
+                if (m < 1) "только что" else m.toString() + " мин назад"
+            }
+        }
+        return "MAX: " + path + " · отправлено: " + ago
+    }
+
+    private fun refreshHealth() {
+        nowView?.text = health()
     }
 
     private fun statusLine(): String =
@@ -325,6 +391,59 @@ class MainActivity : Activity() {
             " · шапка: " + if (Prefs.showFrom(this) || Prefs.showTime(this)) "да" else "нет"
 
     private fun isHere(id: String): Boolean = currentUrl.endsWith("/" + id)
+
+    // ---------- взять ID ----------
+
+    private fun grabId() {
+        web.evaluateJavascript(GRAB_JS) { raw ->
+            val s = try {
+                JSONTokener(raw).nextValue() as? String
+            } catch (e: Exception) {
+                null
+            } ?: raw
+
+            val parts = s.split("|", limit = 2)
+            val id = parts.getOrNull(0)?.trim() ?: ""
+            val title = parts.getOrNull(1)?.trim() ?: ""
+
+            runOnUiThread {
+                if (id.isEmpty() || id == "-") {
+                    log.text = "Откройте нужный чат в MAX и нажмите «ID» ещё раз"
+                } else {
+                    chatId = id
+                    getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+                        .edit().putString(Prefs.KEY_CHAT, id).apply()
+                    log.text = "ID чата: " + id + if (title.isNotEmpty()) " · " + title else ""
+                    refreshHealth()
+                }
+            }
+        }
+    }
+
+    // ---------- журнал ----------
+
+    private fun showJournal() {
+        val items = Journal.all(this)
+        val body = if (items.isEmpty()) "Пока пусто." else items.reversed().take(80).joinToString("\n")
+
+        val tv = TextView(this).apply {
+            text = body
+            textSize = 10f
+            setTextColor(Color.parseColor("#222222"))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setTextIsSelectable(true)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Журнал (новые сверху)")
+            .setView(ScrollView(this).apply { addView(tv) })
+            .setPositiveButton("Закрыть", null)
+            .setNeutralButton("Очистить") { _, _ ->
+                getSharedPreferences("journal", Context.MODE_PRIVATE).edit().clear().apply()
+                log.text = "Журнал очищен"
+            }
+            .show()
+    }
 
     // ---------- настройки ----------
 
@@ -369,7 +488,7 @@ class MainActivity : Activity() {
             hint = "необязательно, первая строка"
         }
 
-        label("ID чата MAX")
+        label("ID чата MAX (или кнопка «ID»)")
         box.addView(idIn)
         label("Только от отправителя (часть номера)")
         box.addView(fromIn)
@@ -455,7 +574,6 @@ class MainActivity : Activity() {
         web.evaluateJavascript(js, null)
     }
 
-    /** Шапка сообщения зависит от настроек: префикс, отправитель, время. */
     private fun format(s: PendingSms): String {
         val sb = StringBuilder()
         val prefix = Prefs.prefix(this)
@@ -480,10 +598,18 @@ class MainActivity : Activity() {
         val item = pendingFromQueue
 
         if (ok) {
-            if (item != null) Queue.remove(this, item)
+            if (item != null) {
+                Queue.remove(this, item)
+                Journal.add(this, "ОТПРАВЛЕНО", item.from, item.text)
+            }
+            getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+                .edit().putLong(Prefs.KEY_LAST_SENT, System.currentTimeMillis()).apply()
             log.text = if (item != null) "Доставлено (от " + item.from + ")" else "Доставлено (тест)"
         } else {
-            if (item != null) Queue.markAttempt(this, item)
+            if (item != null) {
+                Queue.markAttempt(this, item)
+                Journal.add(this, "ОШИБКА " + stage, item.from, reason)
+            }
             log.text = "Сбой [" + stage + "]: " + reason
             if (item != null && item.attempts + 1 >= MAX_ATTEMPTS) {
                 toast("SMS от " + item.from + " не ушло — проверьте телефон")
@@ -492,6 +618,7 @@ class MainActivity : Activity() {
 
         pendingFromQueue = null
         busy = false
+        refreshHealth()
         web.postDelayed({ drain() }, if (ok) 500L else 60_000L)
     }
 
@@ -556,6 +683,15 @@ class MainActivity : Activity() {
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        private val GRAB_JS = """
+            (function(){
+              var p = location.pathname.replace(/^\/+/, '');
+              var h2 = document.querySelector('h2');
+              var t = h2 ? (h2.textContent||'').trim() : '';
+              return (p || '-') + '|' + t;
+            })()
+        """.trimIndent()
 
         private val SEND_JS = """
             (function(){
