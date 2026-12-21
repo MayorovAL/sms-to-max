@@ -1052,6 +1052,18 @@ class MainActivity : Activity() {
         pendingFromQueue = null
         busy = false
         refreshHealth()
+
+        // Страница могла уехать на список чатов: адрес верный, а маршрут не
+        // отрисован. Тогда просто грузим чат заново — это быстрее, чем ждать.
+        if (!ok && stage == "editor") {
+            val retryChat = item?.chat?.ifEmpty { chatId } ?: chatId
+            if (retryChat.isNotEmpty()) {
+                Log.w(TAG, "editor не найден, перезагружаю чат " + retryChat)
+                openChat(retryChat)
+                return
+            }
+        }
+
         web.postDelayed({
             drain()
             if (Queue.all(this).isEmpty()) sleepAgain()
