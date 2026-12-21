@@ -35,8 +35,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// ---------------- настройки ----------------
-
 object Prefs {
     const val NAME = "settings"
     const val KEY_CHAT = "chat_id"
@@ -46,11 +44,10 @@ object Prefs {
     const val KEY_SHOW_TIME = "show_time"
     const val KEY_PREFIX = "prefix"
     const val KEY_LAST_SENT = "last_sent"
-    const val DEFAULT_CHAT = "84897906"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
-    fun chat(ctx: Context): String = sp(ctx).getString(KEY_CHAT, DEFAULT_CHAT) ?: DEFAULT_CHAT
+    fun chat(ctx: Context): String = sp(ctx).getString(KEY_CHAT, "") ?: ""
     fun filterFrom(ctx: Context): String = sp(ctx).getString(KEY_FROM, "") ?: ""
     fun filterText(ctx: Context): String = sp(ctx).getString(KEY_TEXT, "") ?: ""
     fun showFrom(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_SHOW_FROM, true)
@@ -70,7 +67,61 @@ object Prefs {
     }
 }
 
-// ---------------- журнал ----------------
+data class Rule(
+    val name: String,
+    val from: String,
+    val text: String,
+    val chat: String
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("from", from)
+        put("text", text)
+        put("chat", chat)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject) = Rule(
+            name = o.optString("name", "Правило"),
+            from = o.optString("from", ""),
+            text = o.optString("text", ""),
+            chat = o.optString("chat", "")
+        )
+    }
+}
+
+object Rules {
+    private const val PREF = "rules"
+    private const val KEY = "items"
+
+    fun all(ctx: Context): List<Rule> {
+        val raw = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, null)
+            ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { Rule.fromJson(arr.getJSONObject(it)) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun save(ctx: Context, list: List<Rule>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
+    }
+
+    fun matches(rule: Rule, from: String, body: String): Boolean {
+        if (rule.chat.isEmpty()) return false
+        val f = Prefs.digits(rule.from)
+        if (f.isNotEmpty() && !Prefs.digits(from).contains(f)) return false
+        if (rule.text.isNotEmpty() && !body.contains(rule.text, ignoreCase = true)) return false
+        return true
+    }
+
+    fun match(ctx: Context, from: String, body: String): Rule? =
+        all(ctx).firstOrNull { matches(it, from, body) }
+}
 
 object Journal {
     private const val PREF = "journal"
@@ -102,18 +153,18 @@ object Journal {
     }
 }
 
-// ---------------- очередь ----------------
-
 data class PendingSms(
     val from: String,
     val text: String,
     val receivedAt: Long,
+    val chat: String = "",
     val attempts: Int = 0
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("from", from)
         put("text", text)
         put("at", receivedAt)
+        put("chat", chat)
         put("attempts", attempts)
     }
 
@@ -122,6 +173,7 @@ data class PendingSms(
             from = o.optString("from", "unknown"),
             text = o.optString("text", ""),
             receivedAt = o.optLong("at", 0L),
+            chat = o.optString("chat", ""),
             attempts = o.optInt("attempts", 0)
         )
     }
@@ -181,8 +233,6 @@ object Queue {
     }
 }
 
-// ---------------- приём SMS ----------------
-
 class SmsReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -194,15 +244,35 @@ class SmsReceiver : BroadcastReceiver() {
         val body = parts.joinToString("") { it.displayMessageBody ?: "" }
         val from = parts[0].displayOriginatingAddress ?: "неизвестный"
 
-        if (!Prefs.passes(context, from, body)) {
-            Journal.add(context, "ПРОПУЩЕНО", from, body)
-            return
+        val targetChat: String
+        val rule = Rules.match(context, from, body)
+        when {
+            rule != null -> {
+                targetChat = rule.chat
+                Journal.add(context, "ПРИНЯТО [" + rule.name + "]", from, body)
+            }
+            Prefs.passes(context, from, body) -> {
+                targetChat = Prefs.chat(context)
+                if (targetChat.isEmpty()) {
+                    Journal.add(context, "ОШИБКА чат не задан", from, body)
+                    return
+                }
+                Journal.add(context, "ПРИНЯТО", from, body)
+            }
+            else -> {
+                Journal.add(context, "ПРОПУЩЕНО", from, body)
+                return
+            }
         }
-        Journal.add(context, "ПРИНЯТО", from, body)
 
         Queue.add(
             context,
-            PendingSms(from = from, text = body, receivedAt = System.currentTimeMillis())
+            PendingSms(
+                from = from,
+                text = body,
+                receivedAt = System.currentTimeMillis(),
+                chat = targetChat
+            )
         )
         notifyCaught(context, from, body)
 
@@ -247,15 +317,14 @@ class SmsReceiver : BroadcastReceiver() {
     }
 }
 
-// ---------------- экран ----------------
-
 class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var log: TextView
     private var nowView: TextView? = null
+    private var rulesDialog: AlertDialog? = null
 
-    private var chatId: String = Prefs.DEFAULT_CHAT
+    private var chatId: String = ""
     private var busy = false
     private var currentUrl = ""
     private var pendingFromQueue: PendingSms? = null
@@ -301,16 +370,16 @@ class MainActivity : Activity() {
         add(bar1, "ID") { grabId() }
         add(bar1, "Чат") {
             pendingBody = null
-            openChat(chatId)
+            if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
         }
-        add(bar1, "Журнал") { showJournal() }
+        add(bar1, "Правила") { showRules() }
         root.addView(bar1)
 
         val bar2 = row()
+        add(bar2, "Журнал") { showJournal() }
         add(bar2, "Очередь") { drain() }
         add(bar2, "Тест") { selfTest() }
         add(bar2, "Проба") { probe() }
-        bar2.addView(TextView(this), LinearLayout.LayoutParams(0, 1, 1f))
         root.addView(bar2)
 
         nowView = TextView(this).apply {
@@ -327,13 +396,13 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(12, 6, 12, 6)
             movementMethod = ScrollingMovementMethod()
-            text = "v5 · " + statusLine()
+            text = "v6 · " + statusLine()
         }
         root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100)))
 
         askPermissions()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        openChat(chatId)
+        if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
         startTick()
     }
 
@@ -364,8 +433,6 @@ class MainActivity : Activity() {
         }, 20_000L)
     }
 
-    // ---------- индикатор ----------
-
     private fun health(): String {
         val path = currentUrl.removePrefix("https://web.max.ru").ifEmpty { "—" }
         val last = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
@@ -377,7 +444,8 @@ class MainActivity : Activity() {
                 if (m < 1) "только что" else m.toString() + " мин назад"
             }
         }
-        return "MAX: " + path + " · отправлено: " + ago
+        val rules = Rules.all(this).size
+        return "MAX: " + path + " · отправлено: " + ago + " · правил: " + rules
     }
 
     private fun refreshHealth() {
@@ -385,14 +453,12 @@ class MainActivity : Activity() {
     }
 
     private fun statusLine(): String =
-        "Чат " + chatId +
+        "Чат: " + chatId.ifEmpty { "не задан" } +
             " · от: " + Prefs.filterFrom(this).ifEmpty { "все" } +
             " · текст: " + Prefs.filterText(this).ifEmpty { "любой" } +
             " · шапка: " + if (Prefs.showFrom(this) || Prefs.showTime(this)) "да" else "нет"
 
-    private fun isHere(id: String): Boolean = currentUrl.endsWith("/" + id)
-
-    // ---------- взять ID ----------
+    private fun isHere(id: String): Boolean = id.isNotEmpty() && currentUrl.endsWith("/" + id)
 
     private fun grabId() {
         web.evaluateJavascript(GRAB_JS) { raw ->
@@ -420,7 +486,131 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- журнал ----------
+    private fun showRules() {
+        val list = Rules.all(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), 0)
+        }
+
+        if (list.isEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "Правил нет. SMS идут по основным настройкам."
+                textSize = 11f
+                setTextColor(Color.GRAY)
+                setPadding(0, dp(4), 0, dp(8))
+            })
+        }
+
+        list.forEach { r ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val label = TextView(this).apply {
+                text = r.name + "\nчат " + r.chat +
+                    " · от: " + r.from.ifEmpty { "любой" } +
+                    " · текст: " + r.text.ifEmpty { "любой" }
+                textSize = 11f
+                setPadding(0, dp(8), 0, dp(8))
+                setOnClickListener { editRule(r) }
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(btn("X") { removeRule(r) })
+            box.addView(row)
+        }
+
+        rulesDialog = AlertDialog.Builder(this)
+            .setTitle("Правила, сверху вниз")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Добавить") { _, _ -> editRule(null) }
+            .setNegativeButton("Закрыть", null)
+            .create()
+            .also { it.show() }
+    }
+
+    private fun removeRule(r: Rule) {
+        val list = Rules.all(this).toMutableList()
+        list.removeAll { it.name == r.name && it.chat == r.chat && it.from == r.from && it.text == r.text }
+        Rules.save(this, list)
+        rulesDialog?.dismiss()
+        showRules()
+    }
+
+    private fun editRule(existing: Rule?) {
+        rulesDialog?.dismiss()
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+
+        fun label(t: String) {
+            box.addView(TextView(this).apply {
+                text = t
+                textSize = 11f
+                setTextColor(Color.DKGRAY)
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+
+        val nameIn = EditText(this).apply {
+            setText(existing?.name ?: "")
+            hint = "например Госуслуги"
+        }
+        val chatIn = EditText(this).apply {
+            setText(existing?.chat ?: "")
+            hint = "ID чата"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val fromIn = EditText(this).apply {
+            setText(existing?.from ?: "")
+            hint = "часть номера или пусто"
+        }
+        val textIn = EditText(this).apply {
+            setText(existing?.text ?: "")
+            hint = "фрагмент текста или пусто"
+        }
+
+        label("Название")
+        box.addView(nameIn)
+        label("ID чата (откройте чат и нажмите «ID»)")
+        box.addView(chatIn)
+        label("Отправитель содержит")
+        box.addView(fromIn)
+        label("Текст содержит")
+        box.addView(textIn)
+
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Новое правило" else "Правило")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Сохранить") { _, _ ->
+                val chat = chatIn.text.toString().trim()
+                if (chat.isEmpty()) {
+                    toast("Укажите ID чата")
+                } else {
+                    val list = Rules.all(this).toMutableList()
+                    val rule = Rule(
+                        name = nameIn.text.toString().trim().ifEmpty { "Правило" },
+                        from = fromIn.text.toString().trim(),
+                        text = textIn.text.toString().trim(),
+                        chat = chat
+                    )
+                    if (existing == null) {
+                        list.add(rule)
+                    } else {
+                        val i = list.indexOfFirst {
+                            it.name == existing.name && it.chat == existing.chat &&
+                                it.from == existing.from && it.text == existing.text
+                        }
+                        if (i >= 0) list[i] = rule else list.add(rule)
+                    }
+                    Rules.save(this, list)
+                    log.text = "Правило сохранено: " + rule.name
+                    refreshHealth()
+                }
+                showRules()
+            }
+            .setNegativeButton("Отмена") { _, _ -> showRules() }
+            .show()
+    }
 
     private fun showJournal() {
         val items = Journal.all(this)
@@ -445,8 +635,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ---------- настройки ----------
-
     private fun showSettings() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -464,7 +652,7 @@ class MainActivity : Activity() {
 
         val idIn = EditText(this).apply {
             setText(chatId)
-            hint = "0 = Избранное"
+            hint = "основной чат, 0 = Избранное"
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         val fromIn = EditText(this).apply {
@@ -488,7 +676,7 @@ class MainActivity : Activity() {
             hint = "необязательно, первая строка"
         }
 
-        label("ID чата MAX (или кнопка «ID»)")
+        label("Основной чат (если ни одно правило не подошло)")
         box.addView(idIn)
         label("Только от отправителя (часть номера)")
         box.addView(fromIn)
@@ -501,7 +689,7 @@ class MainActivity : Activity() {
         box.addView(prefixIn)
 
         box.addView(TextView(this).apply {
-            text = "Снимите галки — уйдёт только сам текст SMS. Пустые фильтры = без ограничения."
+            text = "Пустое поле = без ограничения. Снимите галки — уйдёт только текст SMS."
             textSize = 10f
             setTextColor(Color.GRAY)
             setPadding(0, dp(6), 0, 0)
@@ -511,7 +699,7 @@ class MainActivity : Activity() {
             .setTitle("Настройки")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Сохранить") { _, _ ->
-                val newId = idIn.text.toString().trim().ifEmpty { Prefs.DEFAULT_CHAT }
+                val newId = idIn.text.toString().trim()
                 chatId = newId
                 getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
                     .putString(Prefs.KEY_CHAT, newId)
@@ -522,13 +710,12 @@ class MainActivity : Activity() {
                     .putString(Prefs.KEY_PREFIX, prefixIn.text.toString())
                     .apply()
                 log.text = "Сохранено. " + statusLine()
-                if (!isHere(newId)) openChat(newId) else drain()
+                refreshHealth()
+                if (newId.isEmpty()) web.loadUrl(HOME) else if (!isHere(newId)) openChat(newId) else drain()
             }
             .setNegativeButton("Отмена", null)
             .show()
     }
-
-    // ---------- отправка ----------
 
     private fun openChat(id: String) {
         web.loadUrl("https://web.max.ru/" + id)
@@ -540,13 +727,20 @@ class MainActivity : Activity() {
         if (items.isEmpty()) return
 
         val first = items.first()
+        val target = first.chat.ifEmpty { chatId }
+
+        if (target.isEmpty()) {
+            log.text = "Чат не задан: откройте чат в MAX и нажмите «ID»"
+            return
+        }
+
         busy = true
         pendingFromQueue = first
         pendingBody = format(first)
 
-        if (!isHere(chatId)) {
-            log.text = "Открываю чат для SMS от " + first.from + "…"
-            openChat(chatId)
+        if (!isHere(target)) {
+            log.text = "Открываю чат " + target + " для SMS от " + first.from + "…"
+            openChat(target)
         } else {
             log.text = "Отправляю SMS от " + first.from + "…"
             injectNow()
@@ -674,6 +868,7 @@ class MainActivity : Activity() {
         @Volatile
         var current: MainActivity? = null
 
+        private const val HOME = "https://web.max.ru/"
         private const val SAVED_ID = "0"
         private const val MAX_ATTEMPTS = 3
 
