@@ -11,13 +11,32 @@ android {
         applicationId = "ru.smsmax"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
+    }
+
+    // Постоянный ключ подписи. Без него CI подписывает каждую сборку новым
+    // debug-ключом, и Android отказывается ставить обновление поверх —
+    // приходится удалять приложение и заново логиниться в MAX.
+    val ks = file("keystore.jks")
+    if (ks.exists()) {
+        signingConfigs {
+            create("stable") {
+                storeFile = ks
+                storePassword = "smsmax2026"
+                keyAlias = "smtomax"
+                keyPassword = "smsmax2026"
+            }
+        }
     }
 
     buildTypes {
-        release {
+        getByName("debug") {
+            if (ks.exists()) signingConfig = signingConfigs.getByName("stable")
+        }
+        getByName("release") {
             isMinifyEnabled = false
+            if (ks.exists()) signingConfig = signingConfigs.getByName("stable")
         }
     }
 
