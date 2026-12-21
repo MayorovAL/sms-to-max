@@ -366,7 +366,7 @@ class MainActivity : Activity() {
         }
 
         val bar1 = row()
-        add(bar1, "Настр.") { showSettings() }
+        add(bar1, "Вид") { showSettings() }
         add(bar1, "ID") { grabId() }
         add(bar1, "Чат") {
             pendingBody = null
@@ -396,7 +396,7 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(12, 6, 12, 6)
             movementMethod = ScrollingMovementMethod()
-            text = "v6 · " + statusLine()
+            text = "v7 · " + statusLine()
         }
         root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100)))
 
@@ -493,9 +493,26 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(8), dp(16), 0)
         }
 
+        box.addView(TextView(this).apply {
+            text = "Сверху вниз: первое совпадение выигрывает."
+            textSize = 10f
+            setTextColor(Color.GRAY)
+            setPadding(0, 0, 0, dp(6))
+        })
+
+        box.addView(TextView(this).apply {
+            text = "ПО УМОЛЧАНИЮ\nчат " + chatId.ifEmpty { "не задан" } +
+                " · от: " + Prefs.filterFrom(this@MainActivity).ifEmpty { "все" } +
+                " · текст: " + Prefs.filterText(this@MainActivity).ifEmpty { "любой" }
+            textSize = 11f
+            setTextColor(Color.parseColor("#1A73E8"))
+            setPadding(0, dp(8), 0, dp(8))
+            setOnClickListener { editDefault() }
+        })
+
         if (list.isEmpty()) {
             box.addView(TextView(this).apply {
-                text = "Правил нет. SMS идут по основным настройкам."
+                text = "Правил пока нет — всё идёт по умолчанию."
                 textSize = 11f
                 setTextColor(Color.GRAY)
                 setPadding(0, dp(4), 0, dp(8))
@@ -518,12 +535,70 @@ class MainActivity : Activity() {
         }
 
         rulesDialog = AlertDialog.Builder(this)
-            .setTitle("Правила, сверху вниз")
+            .setTitle("Куда пересылать")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Добавить") { _, _ -> editRule(null) }
+            .setPositiveButton("Добавить правило") { _, _ -> editRule(null) }
             .setNegativeButton("Закрыть", null)
             .create()
             .also { it.show() }
+    }
+
+    private fun editDefault() {
+        rulesDialog?.dismiss()
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+
+        fun label(t: String) {
+            box.addView(TextView(this).apply {
+                text = t
+                textSize = 11f
+                setTextColor(Color.DKGRAY)
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+
+        val chatIn = EditText(this).apply {
+            setText(chatId)
+            hint = "ID чата, 0 = Избранное"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val fromIn = EditText(this).apply {
+            setText(Prefs.filterFrom(this@MainActivity))
+            hint = "часть номера или пусто (все)"
+        }
+        val textIn = EditText(this).apply {
+            setText(Prefs.filterText(this@MainActivity))
+            hint = "фрагмент текста или пусто (любой)"
+        }
+
+        label("Чат по умолчанию")
+        box.addView(chatIn)
+        label("Отправитель содержит")
+        box.addView(fromIn)
+        label("Текст содержит")
+        box.addView(textIn)
+
+        AlertDialog.Builder(this)
+            .setTitle("По умолчанию")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Сохранить") { _, _ ->
+                val newId = chatIn.text.toString().trim()
+                chatId = newId
+                getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
+                    .putString(Prefs.KEY_CHAT, newId)
+                    .putString(Prefs.KEY_FROM, fromIn.text.toString().trim())
+                    .putString(Prefs.KEY_TEXT, textIn.text.toString().trim())
+                    .apply()
+                log.text = "Сохранено. " + statusLine()
+                refreshHealth()
+                if (newId.isEmpty()) web.loadUrl(HOME) else if (!isHere(newId)) openChat(newId) else drain()
+                showRules()
+            }
+            .setNegativeButton("Отмена") { _, _ -> showRules() }
+            .show()
     }
 
     private fun removeRule(r: Rule) {
@@ -650,19 +725,6 @@ class MainActivity : Activity() {
             })
         }
 
-        val idIn = EditText(this).apply {
-            setText(chatId)
-            hint = "основной чат, 0 = Избранное"
-            inputType = InputType.TYPE_CLASS_NUMBER
-        }
-        val fromIn = EditText(this).apply {
-            setText(Prefs.filterFrom(this@MainActivity))
-            hint = "например 7900 или пусто"
-        }
-        val textIn = EditText(this).apply {
-            setText(Prefs.filterText(this@MainActivity))
-            hint = "например Госуслуги или пусто"
-        }
         val cbFrom = CheckBox(this).apply {
             text = "Добавлять строку «SMS от …»"
             isChecked = Prefs.showFrom(this@MainActivity)
@@ -673,45 +735,36 @@ class MainActivity : Activity() {
         }
         val prefixIn = EditText(this).apply {
             setText(Prefs.prefix(this@MainActivity))
-            hint = "необязательно, первая строка"
+            hint = "первая строка, необязательно"
         }
 
-        label("Основной чат (если ни одно правило не подошло)")
-        box.addView(idIn)
-        label("Только от отправителя (часть номера)")
-        box.addView(fromIn)
-        label("Только если текст содержит")
-        box.addView(textIn)
-
-        label("Как выглядит сообщение")
+        box.addView(TextView(this).apply {
+            text = "Куда пересылать — в «Правилах». Здесь только внешний вид сообщения."
+            textSize = 10f
+            setTextColor(Color.GRAY)
+            setPadding(0, dp(4), 0, dp(8))
+        })
         box.addView(cbFrom)
         box.addView(cbTime)
         box.addView(prefixIn)
 
         box.addView(TextView(this).apply {
-            text = "Пустое поле = без ограничения. Снимите галки — уйдёт только текст SMS."
+            text = "Снимите обе галки — уйдёт только текст SMS."
             textSize = 10f
             setTextColor(Color.GRAY)
             setPadding(0, dp(6), 0, 0)
         })
 
         AlertDialog.Builder(this)
-            .setTitle("Настройки")
+            .setTitle("Как выглядит сообщение")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Сохранить") { _, _ ->
-                val newId = idIn.text.toString().trim()
-                chatId = newId
                 getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
-                    .putString(Prefs.KEY_CHAT, newId)
-                    .putString(Prefs.KEY_FROM, fromIn.text.toString().trim())
-                    .putString(Prefs.KEY_TEXT, textIn.text.toString().trim())
                     .putBoolean(Prefs.KEY_SHOW_FROM, cbFrom.isChecked)
                     .putBoolean(Prefs.KEY_SHOW_TIME, cbTime.isChecked)
                     .putString(Prefs.KEY_PREFIX, prefixIn.text.toString())
                     .apply()
-                log.text = "Сохранено. " + statusLine()
-                refreshHealth()
-                if (newId.isEmpty()) web.loadUrl(HOME) else if (!isHere(newId)) openChat(newId) else drain()
+                log.text = "Вид сохранён"
             }
             .setNegativeButton("Отмена", null)
             .show()
