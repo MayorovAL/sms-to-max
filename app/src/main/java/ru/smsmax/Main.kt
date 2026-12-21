@@ -2,6 +2,7 @@ package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
@@ -23,10 +24,48 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+
+// ---------------- настройки и фильтр ----------------
+
+object Prefs {
+    const val NAME = "settings"
+    const val KEY_CHAT = "chat_id"
+    const val KEY_FROM = "filter_from"
+    const val KEY_TEXT = "filter_text"
+    const val DEFAULT_CHAT = "84897906"
+
+    fun chat(ctx: Context): String =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CHAT, DEFAULT_CHAT) ?: DEFAULT_CHAT
+
+    fun filterFrom(ctx: Context): String =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString(KEY_FROM, "") ?: ""
+
+    fun filterText(ctx: Context): String =
+        ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString(KEY_TEXT, "") ?: ""
+
+    /** Сравниваем номера только по цифрам: формат может быть +7..., 8..., 7... */
+    fun digits(s: String): String = s.filter { it.isDigit() }
+
+    /**
+     * Пусто — значит без ограничения. Задан отправитель — шлём только от него.
+     * Задан текст — только сообщения, содержащие этот фрагмент (без учёта регистра).
+     */
+    fun passes(ctx: Context, from: String, body: String): Boolean {
+        val wantFrom = digits(filterFrom(ctx))
+        if (wantFrom.isNotEmpty() && !digits(from).contains(wantFrom)) return false
+
+        val wantText = filterText(ctx)
+        if (wantText.isNotEmpty() && !body.contains(wantText, ignoreCase = true)) return false
+
+        return true
+    }
+}
 
 // ---------------- очередь ----------------
 
@@ -120,6 +159,9 @@ class SmsReceiver : BroadcastReceiver() {
         val body = parts.joinToString("") { it.displayMessageBody ?: "" }
         val from = parts[0].displayOriginatingAddress ?: "неизвестный"
 
+        // Не подошло под фильтр — молча пропускаем: ни в очередь, ни в уведомления.
+        if (!Prefs.passes(context, from, body)) return
+
         Queue.add(
             context,
             PendingSms(from = from, text = body, receivedAt = System.currentTimeMillis())
@@ -171,9 +213,8 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var log: TextView
-    private lateinit var chatIdInput: EditText
 
-    private var chatId: String = DEFAULT_CHAT
+    private var chatId: String = Prefs.DEFAULT_CHAT
     private var busy = false
     private var currentUrl = ""
     private var pendingFromQueue: PendingSms? = null
@@ -182,8 +223,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        chatId = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_CHAT, DEFAULT_CHAT) ?: DEFAULT_CHAT
+        chatId = Prefs.chat(this)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
@@ -204,18 +244,8 @@ class MainActivity : Activity() {
         }
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        chatIdInput = EditText(this).apply {
-            setText(chatId)
-            textSize = 12f
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setHint("ID чата")
-        }
-        chatRow.addView(chatIdInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3f))
-        chatRow.addView(btn("OK") { applyChat() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(chatRow)
-
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bar.addView(btn("Настр.") { showSettings() })
         bar.addView(btn("Чат") {
             pendingBody = null
             openChat(chatId)
@@ -231,29 +261,79 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(12, 8, 12, 8)
             movementMethod = ScrollingMovementMethod()
-            text = "Готов. Чат: " + chatId
+            text = statusLine()
         }
-        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(130)))
+        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120)))
 
         askPermissions()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         openChat(chatId)
     }
 
+    private fun statusLine(): String =
+        "Чат " + chatId +
+            " · от: " + Prefs.filterFrom(this).ifEmpty { "все" } +
+            " · текст: " + Prefs.filterText(this).ifEmpty { "любой" }
+
     // ---------- настройки ----------
 
-    private fun applyChat() {
-        val v = chatIdInput.text.toString().trim()
-        if (v.isEmpty()) {
-            toast("Пустой ID чата")
-            return
+    private fun showSettings() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
         }
-        chatId = v
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_CHAT, v).apply()
-        pendingBody = null
-        busy = false
-        log.text = "Чат переключён на " + v
-        openChat(v)
+
+        fun label(t: String) {
+            box.addView(TextView(this).apply {
+                text = t
+                textSize = 11f
+                setTextColor(Color.DKGRAY)
+            })
+        }
+
+        val idIn = EditText(this).apply {
+            setText(chatId)
+            hint = "0 = Избранное"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val fromIn = EditText(this).apply {
+            setText(Prefs.filterFrom(this@MainActivity))
+            hint = "например 7900 или пусто"
+        }
+        val textIn = EditText(this).apply {
+            setText(Prefs.filterText(this@MainActivity))
+            hint = "например код или пусто"
+        }
+
+        label("ID чата MAX")
+        box.addView(idIn)
+        label("Только от отправителя (часть номера)")
+        box.addView(fromIn)
+        label("Только если текст содержит")
+        box.addView(textIn)
+        box.addView(TextView(this).apply {
+            text = "Пустое поле = без ограничения. Оба условия работают вместе."
+            textSize = 10f
+            setTextColor(Color.GRAY)
+            setPadding(0, dp(6), 0, 0)
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("Настройки")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Сохранить") { _, _ ->
+                val newId = idIn.text.toString().trim().ifEmpty { Prefs.DEFAULT_CHAT }
+                chatId = newId
+                getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
+                    .putString(Prefs.KEY_CHAT, newId)
+                    .putString(Prefs.KEY_FROM, fromIn.text.toString().trim())
+                    .putString(Prefs.KEY_TEXT, textIn.text.toString().trim())
+                    .apply()
+                log.text = "Сохранено. " + statusLine()
+                openChat(newId)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     // ---------- отправка ----------
@@ -333,7 +413,9 @@ class MainActivity : Activity() {
 
     private fun probe() {
         web.evaluateJavascript(PROBE_JS) { raw ->
-            runOnUiThread { log.text = raw ?: "(пусто)" }
+            runOnUiThread {
+                log.text = (raw ?: "(пусто)") + "\n\n" + statusLine()
+            }
         }
     }
 
@@ -349,7 +431,8 @@ class MainActivity : Activity() {
     private fun btn(title: String, onClick: () -> Unit) =
         Button(this).apply {
             text = title
-            textSize = 11f
+            textSize = 10f
+            setPadding(4, 0, 4, 0)
             setOnClickListener { onClick() }
         }
 
@@ -377,9 +460,6 @@ class MainActivity : Activity() {
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
     companion object {
-        private const val PREFS = "settings"
-        private const val KEY_CHAT = "chat_id"
-        private const val DEFAULT_CHAT = "84897906"
         private const val SAVED_ID = "0"
         private const val MAX_ATTEMPTS = 3
 
