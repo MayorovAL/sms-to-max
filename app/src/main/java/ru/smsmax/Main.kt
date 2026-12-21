@@ -49,13 +49,8 @@ object Prefs {
     fun filterText(ctx: Context): String =
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString(KEY_TEXT, "") ?: ""
 
-    /** Сравниваем номера только по цифрам: формат может быть +7..., 8..., 7... */
     fun digits(s: String): String = s.filter { it.isDigit() }
 
-    /**
-     * Пусто — значит без ограничения. Задан отправитель — шлём только от него.
-     * Задан текст — только сообщения, содержащие этот фрагмент (без учёта регистра).
-     */
     fun passes(ctx: Context, from: String, body: String): Boolean {
         val wantFrom = digits(filterFrom(ctx))
         if (wantFrom.isNotEmpty() && !digits(from).contains(wantFrom)) return false
@@ -159,7 +154,6 @@ class SmsReceiver : BroadcastReceiver() {
         val body = parts.joinToString("") { it.displayMessageBody ?: "" }
         val from = parts[0].displayOriginatingAddress ?: "неизвестный"
 
-        // Не подошло под фильтр — молча пропускаем: ни в очередь, ни в уведомления.
         if (!Prefs.passes(context, from, body)) return
 
         Queue.add(
@@ -168,13 +162,18 @@ class SmsReceiver : BroadcastReceiver() {
         )
         notifyCaught(context, from, body)
 
+        // Главное: будим живое окно приложения. Иначе на Android 10 сообщение
+        // будет лежать в очереди до тех пор, пока человек сам не откроет приложение.
+        MainActivity.current?.onNewSms()
+
+        // Резерв: если окно закрыто, пытаемся его поднять (может быть заблокировано системой).
         try {
             context.startActivity(
                 Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             )
         } catch (e: Exception) {
-            // Android 10+ не даёт поднимать окно из фона: сообщение останется в очереди.
+            // останется в очереди до следующего открытия
         }
     }
 
@@ -223,6 +222,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        current = this
 
         chatId = Prefs.chat(this)
 
@@ -279,13 +279,41 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(12, 6, 12, 6)
             movementMethod = ScrollingMovementMethod()
-            text = statusLine()
+            text = "v3 · " + statusLine()
         }
         root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(110)))
 
         askPermissions()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         openChat(chatId)
+        startTick()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        onNewSms()
+    }
+
+    override fun onDestroy() {
+        if (current === this) current = null
+        super.onDestroy()
+    }
+
+    /** Вызывается из SmsReceiver в момент прихода SMS. */
+    fun onNewSms() {
+        runOnUiThread {
+            if (::web.isInitialized) web.resumeTimers()
+            drain()
+        }
+    }
+
+    private fun startTick() {
+        web.postDelayed(object : Runnable {
+            override fun run() {
+                drain()
+                web.postDelayed(this, 20_000L)
+            }
+        }, 20_000L)
     }
 
     private fun statusLine(): String =
@@ -350,7 +378,7 @@ class MainActivity : Activity() {
                     .putString(Prefs.KEY_TEXT, textIn.text.toString().trim())
                     .apply()
                 log.text = "Сохранено. " + statusLine()
-                if (!isHere(newId)) openChat(newId)
+                if (!isHere(newId)) openChat(newId) else drain()
             }
             .setNegativeButton("Отмена", null)
             .show()
@@ -371,12 +399,16 @@ class MainActivity : Activity() {
         busy = true
         pendingFromQueue = first
         pendingBody = format(first)
-        log.text = "Отправляю SMS от " + first.from + "…"
 
-        if (!isHere(chatId)) openChat(chatId) else injectNow()
+        if (!isHere(chatId)) {
+            log.text = "Открываю чат для SMS от " + first.from + "…"
+            openChat(chatId)
+        } else {
+            log.text = "Отправляю SMS от " + first.from + "…"
+            injectNow()
+        }
     }
 
-    /** Самопроверка через «Избранное» (id 0): если уже там — не перезагружаем страницу. */
     private fun selfTest() {
         if (busy) {
             toast("Занято")
@@ -426,10 +458,8 @@ class MainActivity : Activity() {
 
         pendingFromQueue = null
         busy = false
-        web.postDelayed({ drain() }, if (ok) 800L else 60000L)
+        web.postDelayed({ drain() }, if (ok) 500L else 60_000L)
     }
-
-    // ---------- диагностика ----------
 
     private fun probe() {
         web.evaluateJavascript(PROBE_JS) { raw ->
@@ -439,8 +469,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- инфраструктура ----------
-
     inner class Bridge {
         @JavascriptInterface
         fun onResult(payload: String) {
@@ -448,7 +476,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** У кнопок Android есть минимальная ширина — без её сброса пять штук не влезают в экран. */
     private fun btn(title: String, onClick: () -> Unit) =
         Button(this).apply {
             text = title
@@ -483,6 +510,10 @@ class MainActivity : Activity() {
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
     companion object {
+        /** Живое окно приложения — чтобы приёмник SMS мог сразу запустить отправку. */
+        @Volatile
+        var current: MainActivity? = null
+
         private const val SAVED_ID = "0"
         private const val MAX_ATTEMPTS = 3
 
@@ -491,10 +522,6 @@ class MainActivity : Activity() {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-        /**
-         * Ждём появления редактора (до 20 с), вставляем текст событием paste
-         * (иначе Lexical его не увидит), жмём кнопку и проверяем очистку поля.
-         */
         private val SEND_JS = """
             (function(){
               var B = window.__BRIDGE__;
