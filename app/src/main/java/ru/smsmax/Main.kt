@@ -20,6 +20,7 @@ import android.provider.Telephony
 import android.text.InputType
 import android.text.method.ScrollingMovementMethod
 import android.util.TypedValue
+import android.util.Log
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -347,6 +348,13 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         current = this
 
+        // Показываемся поверх экрана блокировки: иначе после пробуждения окно
+        // остаётся за ним, WebView считается невидимым и рендерер замерзает.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+
         chatId = Prefs.chat(this)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -415,6 +423,7 @@ class MainActivity : Activity() {
         root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100)))
 
         askPermissions()
+        askBattery()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Prefs.enabled(this)) ForwardService.start(this)
         if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
@@ -433,6 +442,7 @@ class MainActivity : Activity() {
 
     fun onNewSms() {
         runOnUiThread {
+            Log.i(TAG, "onNewSms: новое SMS, бужу экран")
             if (::web.isInitialized) web.resumeTimers()
             wakeUp()
             drain()
@@ -506,6 +516,24 @@ class MainActivity : Activity() {
         refreshHealth()
         toast(if (next) "Пересылка включена" else "Пересылка выключена")
         if (next) ForwardService.start(this) else ForwardService.refresh(this)
+    }
+
+    /** Просим систему не оптимизировать батарею: иначе MIUI душит процесс. */
+    private fun askBattery() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) return
+            val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean("asked_battery", false)) return
+            prefs.edit().putBoolean("asked_battery", true).apply()
+            startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.parse("package:" + packageName)
+                )
+            )
+        } catch (e: Exception) {
+        }
     }
 
     private fun statusLine(): String =
@@ -856,18 +884,24 @@ class MainActivity : Activity() {
         if (busy) {
             // Сторож: если ответ из браузера не пришёл, не висим вечно.
             if (System.currentTimeMillis() - busySince > 45_000L) {
-                log.text = "Сброс зависшей отправки, пробую снова"
+                log.text = "Сброс: перезагружаю страницу MAX"
+                Log.w(TAG, "watchdog: отправка зависла, перезагружаю страницу")
                 // Гасим старую попытку в странице, иначе она допишет текст поверх новой.
                 web.evaluateJavascript("window.__seq = (window.__seq || 0) + 1;", null)
                 busy = false
                 pendingFromQueue = null
                 pendingBody = null
+                // Перезагрузка пересоздаёт рендерер: если его заморозила система,
+                // это единственный способ оживить страницу.
+                web.reload()
+                return
             } else {
                 return
             }
         }
         val items = Queue.all(this)
         if (items.isEmpty()) {
+            Log.i(TAG, "drain: очередь пуста")
             sleepAgain()
             return
         }
@@ -884,6 +918,7 @@ class MainActivity : Activity() {
         busySince = System.currentTimeMillis()
         pendingFromQueue = first
         pendingBody = format(first)
+        Log.i(TAG, "drain: беру SMS от " + first.from + " -> чат " + target)
 
         if (!isHere(target)) {
             log.text = "Открываю чат " + target + " для SMS от " + first.from + "…"
@@ -910,6 +945,7 @@ class MainActivity : Activity() {
     private fun injectNow() {
         val body = pendingBody ?: return
         pendingBody = null
+        Log.i(TAG, "injectNow: вставляю " + body.length + " символов")
         val js = SEND_JS
             .replace("__BRIDGE__", BRIDGE)
             .replace("__TEXT__", escape(body))
@@ -938,6 +974,7 @@ class MainActivity : Activity() {
         val stage = o.optString("stage")
         val reason = o.optString("reason")
         val item = pendingFromQueue
+        Log.i(TAG, "bridge: ok=" + ok + " stage=" + stage + " reason=" + reason)
 
         if (ok) {
             if (item != null) {
@@ -1026,6 +1063,7 @@ class MainActivity : Activity() {
         private val TIME_FMT = SimpleDateFormat("HH:mm dd.MM", Locale.getDefault())
 
         private const val BRIDGE = "AndroidBridge"
+        private const val TAG = "smsmax"
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
