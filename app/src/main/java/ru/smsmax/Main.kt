@@ -435,7 +435,10 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        onNewSms()
+        // Только добираем очередь. Вызывать onNewSms() нельзя: он поднимает окно,
+        // окно присылает onNewIntent, и получается бесконечный пинг-понг.
+        if (::web.isInitialized) web.resumeTimers()
+        drain()
     }
 
     override fun onDestroy() {
