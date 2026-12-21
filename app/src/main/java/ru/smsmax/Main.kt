@@ -1065,7 +1065,12 @@ class MainActivity : Activity() {
 
         web.postDelayed({
             drain()
-            if (Queue.all(this).isEmpty()) sleepAgain()
+            if (Queue.all(this).isEmpty()) {
+                sleepAgain()
+                // После успешной отправки возвращаемся на список чатов:
+                // так киоск стоит в нейтральном состоянии и не «залипает» в диалоге.
+                if (ok) web.loadUrl(HOME)
+            }
         }, if (ok) 500L else 60_000L)
     }
 
