@@ -213,6 +213,7 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var log: TextView
+    private var nowView: TextView? = null
 
     private var chatId: String = Prefs.DEFAULT_CHAT
     private var busy = false
@@ -237,6 +238,7 @@ class MainActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     currentUrl = url ?: ""
+                    nowView?.text = "открыто: " + currentUrl.removePrefix("https://")
                     if (!currentUrl.contains("max.ru")) return
                     if (pendingBody != null) injectNow() else drain()
                 }
@@ -245,25 +247,41 @@ class MainActivity : Activity() {
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bar.addView(btn("Настр.") { showSettings() })
-        bar.addView(btn("Чат") {
+
+        fun cell(title: String, action: () -> Unit) {
+            bar.addView(
+                btn(title, action),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        }
+
+        cell("Настр.") { showSettings() }
+        cell("Чат") {
             pendingBody = null
             openChat(chatId)
-        })
-        bar.addView(btn("Очередь") { drain() })
-        bar.addView(btn("Тест") { selfTest() })
-        bar.addView(btn("Проба") { probe() })
+        }
+        cell("Очередь") { drain() }
+        cell("Тест") { selfTest() }
+        cell("Проба") { probe() }
         root.addView(bar)
+
+        nowView = TextView(this).apply {
+            textSize = 9f
+            setTextColor(Color.parseColor("#555555"))
+            setPadding(dp(8), 0, dp(8), 0)
+            text = "открыто: web.max.ru/" + chatId
+        }
+        root.addView(nowView)
 
         log = TextView(this).apply {
             setBackgroundColor(Color.parseColor("#101010"))
             setTextColor(Color.parseColor("#00E676"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setPadding(12, 8, 12, 8)
+            setPadding(12, 6, 12, 6)
             movementMethod = ScrollingMovementMethod()
             text = statusLine()
         }
-        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120)))
+        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(110)))
 
         askPermissions()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -274,6 +292,8 @@ class MainActivity : Activity() {
         "Чат " + chatId +
             " · от: " + Prefs.filterFrom(this).ifEmpty { "все" } +
             " · текст: " + Prefs.filterText(this).ifEmpty { "любой" }
+
+    private fun isHere(id: String): Boolean = currentUrl.endsWith("/" + id)
 
     // ---------- настройки ----------
 
@@ -302,7 +322,7 @@ class MainActivity : Activity() {
         }
         val textIn = EditText(this).apply {
             setText(Prefs.filterText(this@MainActivity))
-            hint = "например код или пусто"
+            hint = "например Госуслуги или пусто"
         }
 
         label("ID чата MAX")
@@ -330,7 +350,7 @@ class MainActivity : Activity() {
                     .putString(Prefs.KEY_TEXT, textIn.text.toString().trim())
                     .apply()
                 log.text = "Сохранено. " + statusLine()
-                openChat(newId)
+                if (!isHere(newId)) openChat(newId)
             }
             .setNegativeButton("Отмена", null)
             .show()
@@ -353,10 +373,10 @@ class MainActivity : Activity() {
         pendingBody = format(first)
         log.text = "Отправляю SMS от " + first.from + "…"
 
-        if (!currentUrl.contains("/" + chatId)) openChat(chatId) else injectNow()
+        if (!isHere(chatId)) openChat(chatId) else injectNow()
     }
 
-    /** Самопроверка через «Избранное» (id 0) — там сообщение видит только владелец. */
+    /** Самопроверка через «Избранное» (id 0): если уже там — не перезагружаем страницу. */
     private fun selfTest() {
         if (busy) {
             toast("Занято")
@@ -365,8 +385,8 @@ class MainActivity : Activity() {
         busy = true
         pendingFromQueue = null
         pendingBody = "ТЕСТ SMS→MAX " + System.currentTimeMillis()
-        log.text = "Тест: открываю «Избранное»…"
-        openChat(SAVED_ID)
+        log.text = "Тест…"
+        if (isHere(SAVED_ID)) injectNow() else openChat(SAVED_ID)
     }
 
     private fun injectNow() {
@@ -428,11 +448,14 @@ class MainActivity : Activity() {
         }
     }
 
+    /** У кнопок Android есть минимальная ширина — без её сброса пять штук не влезают в экран. */
     private fun btn(title: String, onClick: () -> Unit) =
         Button(this).apply {
             text = title
-            textSize = 10f
-            setPadding(4, 0, 4, 0)
+            textSize = 9f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(2, 0, 2, 0)
             setOnClickListener { onClick() }
         }
 
