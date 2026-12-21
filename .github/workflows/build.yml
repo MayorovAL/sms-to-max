@@ -15,14 +15,38 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # Ключ подписи должен быть одним и тем же между сборками, иначе Android
+      # не даст поставить обновление поверх установленной версии.
+      - name: Prepare signing key
+        run: |
+          if [ -f keystore.b64 ]; then
+            base64 -d keystore.b64 > app/keystore.jks
+            echo "Ключ: взят из репозитория"
+          else
+            keytool -genkeypair -v -keystore app/keystore.jks -storetype JKS \
+              -alias smtomax -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass smsmax2026 -keypass smsmax2026 \
+              -dname "CN=SmsToMax, O=Internal, C=RU"
+            base64 app/keystore.jks > keystore.b64
+            echo "Ключ: сгенерирован новый"
+          fi
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build debug APK
+      - name: Build APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Show APK signature
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          keytool -printcert -jarfile "$APK" | head -n 5
 
       - uses: actions/upload-artifact@v4
         with:
           name: SmsToMax-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            keystore.b64
+          if-no-files-found: error
