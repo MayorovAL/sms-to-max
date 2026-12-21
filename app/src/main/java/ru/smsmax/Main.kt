@@ -336,6 +336,7 @@ class MainActivity : Activity() {
 
     private var chatId: String = ""
     private var busy = false
+    private var busySince: Long = 0L
     private var currentUrl = ""
     private var pendingFromQueue: PendingSms? = null
     private var pendingBody: String? = null
@@ -502,6 +503,8 @@ class MainActivity : Activity() {
                     chatId = id
                     getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
                         .edit().putString(Prefs.KEY_CHAT, id).apply()
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("chat_id", id))
                     log.text = "ID чата: " + id + if (title.isNotEmpty()) " · " + title else ""
                     refreshHealth()
                 }
@@ -669,8 +672,28 @@ class MainActivity : Activity() {
 
         label("Название")
         box.addView(nameIn)
-        label("ID чата (откройте чат и нажмите «ID»)")
-        box.addView(chatIn)
+        label("ID чата — или нажмите «ID», чтобы взять из открытого чата")
+        val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        chatRow.addView(chatIn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        chatRow.addView(btn("ID") {
+            web.evaluateJavascript(GRAB_JS) { raw ->
+                val s = try {
+                    JSONTokener(raw).nextValue() as? String
+                } catch (e: Exception) {
+                    null
+                } ?: raw
+                val got = s.split("|", limit = 2).getOrNull(0)?.trim() ?: ""
+                runOnUiThread {
+                    if (got.isEmpty() || got == "-") {
+                        toast("Откройте нужный чат в MAX")
+                    } else {
+                        chatIn.setText(got)
+                        toast("Взял ID: " + got)
+                    }
+                }
+            }
+        })
+        box.addView(chatRow)
         label("Отправитель содержит")
         box.addView(fromIn)
         label("Текст содержит")
@@ -798,7 +821,17 @@ class MainActivity : Activity() {
     }
 
     private fun drain() {
-        if (busy) return
+        if (busy) {
+            // Сторож: если ответ из браузера не пришёл, не висим вечно.
+            if (System.currentTimeMillis() - busySince > 45_000L) {
+                log.text = "Сброс зависшей отправки, пробую снова"
+                busy = false
+                pendingFromQueue = null
+                pendingBody = null
+            } else {
+                return
+            }
+        }
         val items = Queue.all(this)
         if (items.isEmpty()) return
 
@@ -811,6 +844,7 @@ class MainActivity : Activity() {
         }
 
         busy = true
+        busySince = System.currentTimeMillis()
         pendingFromQueue = first
         pendingBody = format(first)
 
@@ -829,6 +863,7 @@ class MainActivity : Activity() {
             return
         }
         busy = true
+        busySince = System.currentTimeMillis()
         pendingFromQueue = null
         pendingBody = "ТЕСТ SMS→MAX " + System.currentTimeMillis()
         log.text = "Тест…"
