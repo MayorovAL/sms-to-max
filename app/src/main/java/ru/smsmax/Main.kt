@@ -1,4 +1,4 @@
-package ru.smsmax
+﻿package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
@@ -741,7 +741,7 @@ class MainActivity : Activity() {
 
             runOnUiThread {
                 if (id.isEmpty() || id == "-") {
-                    log.text = "Откройте нужный чат в MAX и нажмите "ID" ещё раз"
+                    log.text = "Откройте нужный чат в MAX и нажмите \"ID\" ещё раз"
                 } else {
                     chatId = id
                     getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
@@ -915,7 +915,7 @@ class MainActivity : Activity() {
 
         label("Название")
         box.addView(nameIn)
-        label("ID чата - или нажмите "ID", чтобы взять из открытого чата")
+        label("ID чата - или нажмите \"ID\", чтобы взять из открытого чата")
         val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         chatRow.addView(chatIn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         chatRow.addView(btn("ID") {
@@ -1015,7 +1015,7 @@ class MainActivity : Activity() {
         }
 
         val cbFrom = CheckBox(this).apply {
-            text = "Добавлять строку "SMS от ...""
+            text = "Добавлять строку \"SMS от ...\""
             isChecked = Prefs.showFrom(this@MainActivity)
         }
         val cbTime = CheckBox(this).apply {
@@ -1032,7 +1032,7 @@ class MainActivity : Activity() {
         }
 
         box.addView(TextView(this).apply {
-            text = "Куда пересылать - в "Правилах". Здесь только внешний вид сообщения."
+            text = "Куда пересылать - в \"Правилах\". Здесь только внешний вид сообщения."
             textSize = 10f
             setTextColor(Color.GRAY)
             setPadding(0, dp(4), 0, dp(8))
@@ -1102,7 +1102,7 @@ class MainActivity : Activity() {
         val target = first.chat.ifEmpty { chatId }
 
         if (target.isEmpty()) {
-            log.text = "Чат не задан: откройте чат в MAX и нажмите "ID""
+            log.text = "Чат не задан: откройте чат в MAX и нажмите \"ID\""
             return
         }
 
