@@ -203,8 +203,9 @@ object Tg {
         worker.execute {
             var ok = false
             var err = ""
+            val viaRelay = relay.isNotEmpty()
             try {
-                val target = if (relay.isNotEmpty()) relay
+                val target = if (viaRelay) relay
                     else "https://api.telegram.org/bot" + token + "/sendMessage"
                 val conn = URL(target).openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
@@ -212,7 +213,7 @@ object Tg {
                 conn.connectTimeout = 10000
                 conn.readTimeout = 10000
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                val body = if (relay.isNotEmpty()) {
+                val body = if (viaRelay) {
                     JSONObject().put("text", text).toString()
                 } else {
                     JSONObject().apply {
@@ -224,13 +225,26 @@ object Tg {
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 ok = code in 200..299
-                if (!ok) err = "HTTP " + code
+                if (!ok) {
+                    err = "HTTP " + code + if (viaRelay) " (релей)" else ""
+                    Journal.add(app, "ОШИБКА", "tg", err + " " + tail(conn))
+                }
                 conn.disconnect()
             } catch (e: Exception) {
-                err = e.message ?: "ошибка сети"
+                // Без релея api.telegram.org в России просто не открывается,
+                // поэтому вместо простыни с IP и портом показываем причину.
+                err = if (viaRelay) "релей недоступен" else "нет связи с Telegram, нужен релей"
+                Journal.add(app, "ОШИБКА", "tg", e.message ?: "ошибка сети")
             }
             onDone?.invoke(ok, err)
         }
+    }
+
+    /** Тело ответа для журнала: Telegram объясняет отказ внятно. */
+    private fun tail(conn: HttpURLConnection): String = try {
+        (conn.errorStream ?: conn.inputStream)?.bufferedReader()?.use { it.readText() }?.take(300) ?: ""
+    } catch (e: Exception) {
+        ""
     }
 }
 
@@ -953,10 +967,10 @@ class MainActivity : Activity() {
 
         val relayIn = EditText(this).apply {
             setText(Prefs.relay(this@MainActivity))
-            hint = "адрес релея, если Телеграм блокируется"
+            hint = "https://tg-relay.example.workers.dev/секрет"
             textSize = 12f
         }
-        label("Релей (необязательно)")
+        label("Релей: адрес воркера, если Телеграм блокируется")
         box.addView(relayIn)
         label("Токен бота")
         box.addView(tokenIn)
@@ -997,9 +1011,10 @@ class MainActivity : Activity() {
                 getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
                     .putString(Prefs.KEY_RELAY, relayIn.text.toString().trim())
                     .apply()
+                val via = if (relayIn.text.toString().trim().isNotEmpty()) " через релей" else " напрямую"
                 Tg.send(this@MainActivity, "Проверка связи: SMS - MAX") { ok, err ->
                     runOnUiThread {
-                        toast(if (ok) "Отправлено" else "Ошибка: " + err)
+                        toast(if (ok) "Отправлено" + via else "Ошибка: " + err)
                     }
                 }
             }
