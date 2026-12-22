@@ -40,6 +40,8 @@ import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -56,6 +58,9 @@ object Prefs {
     const val KEY_ENABLED = "enabled"
     const val KEY_KEEP_SCREEN = "keep_screen"
     const val KEY_LIGHT = "light_theme"
+    const val KEY_TG_TOKEN = "tg_token"
+    const val KEY_TG_CHAT = "tg_chat"
+    const val KEY_ALERT_AT = "alert_at"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -68,6 +73,8 @@ object Prefs {
     fun enabled(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_ENABLED, true)
     fun keepScreen(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_KEEP_SCREEN, true)
     fun light(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_LIGHT, false)
+    fun tgToken(ctx: Context): String = sp(ctx).getString(KEY_TG_TOKEN, "") ?: ""
+    fun tgChat(ctx: Context): String = sp(ctx).getString(KEY_TG_CHAT, "") ?: ""
 
     fun digits(s: String): String = s.filter { it.isDigit() }
 
@@ -165,6 +172,44 @@ object Journal {
         list.forEach { arr.put(it) }
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             .edit().putString(KEY, arr.toString()).apply()
+    }
+}
+
+/** Оповещения владельцу в Telegram. Токен и chat id хранятся на телефоне. */
+object Tg {
+    fun send(ctx: Context, text: String, onDone: ((Boolean, String) -> Unit)? = null) {
+        val token = Prefs.tgToken(ctx)
+        val chat = Prefs.tgChat(ctx)
+        if (token.isEmpty() || chat.isEmpty()) {
+            onDone?.invoke(false, "не настроено")
+            return
+        }
+        Thread {
+            var ok = false
+            var err = ""
+            try {
+                val conn = URL("https://api.telegram.org/bot" + token + "/sendMessage")
+                    .openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 10000
+                conn.readTimeout = 10000
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                val body = JSONObject().apply {
+                    put("chat_id", chat)
+                    put("text", text)
+                    put("disable_web_page_preview", true)
+                }.toString()
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                ok = code in 200..299
+                if (!ok) err = "HTTP " + code
+                conn.disconnect()
+            } catch (e: Exception) {
+                err = e.message ?: "ошибка сети"
+            }
+            onDone?.invoke(ok, err)
+        }.start()
     }
 }
 
@@ -341,6 +386,7 @@ class MainActivity : Activity() {
     private lateinit var statusDot: View
     private var hereId: String = ""
     private var hereTitle: String = ""
+    private var sessionLost = false
 
     // Палитра зависит от темы: тёмная по умолчанию, светлая по переключателю.
     private fun bg() = Color.parseColor(if (Prefs.light(this)) "#f2f4f7" else "#0e1116")
@@ -519,6 +565,7 @@ class MainActivity : Activity() {
                 toggleTheme()
             }
         )
+        panel.addView(panelItem("\u2709", "Оповещения в Telegram") { showAlerts() })
 
         footerView = TextView(this).apply {
             textSize = 11f
@@ -621,9 +668,41 @@ class MainActivity : Activity() {
             override fun run() {
                 drain()
                 refreshHealth()
+                web.evaluateJavascript(TICK_JS) { raw -> checkSession(raw) }
                 web.postDelayed(this, 20_000L)
             }
         }, 20_000L)
+    }
+
+    /** Раз в 20 секунд проверяем, не выкинуло ли из аккаунта MAX. */
+    private fun checkSession(raw: String?) {
+        val s = try {
+            JSONTokener(raw ?: "").nextValue() as? String
+        } catch (e: Exception) {
+            null
+        } ?: return
+        val o = try {
+            JSONObject(s)
+        } catch (e: Exception) {
+            return
+        }
+
+        if (o.optBoolean("editor")) {
+            sessionLost = false
+            return
+        }
+        if (!o.optBoolean("login") || sessionLost) return
+
+        sessionLost = true
+        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        val last = prefs.getLong(Prefs.KEY_ALERT_AT, 0L)
+        if (System.currentTimeMillis() - last < 3_600_000L) return
+
+        prefs.edit().putLong(Prefs.KEY_ALERT_AT, System.currentTimeMillis()).apply()
+        Log.w(TAG, "сессия MAX истекла")
+        log.text = "Сессия MAX истекла, нужен вход"
+        refreshHealth()
+        Tg.send(this, "MAX: сессия истекла, нужен вход на телефоне")
     }
 
     private fun health(): String {
@@ -739,6 +818,77 @@ class MainActivity : Activity() {
         getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(Prefs.KEY_LIGHT, next).apply()
         recreate()
+    }
+
+    private fun showAlerts() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(6), dp(20), 0)
+        }
+
+        fun label(t: String) {
+            box.addView(TextView(this).apply {
+                text = t
+                textSize = 11f
+                setTextColor(dim())
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+
+        val tokenIn = EditText(this).apply {
+            setText(Prefs.tgToken(this@MainActivity))
+            hint = "токен от @BotFather"
+            textSize = 12f
+        }
+        val chatIn = EditText(this).apply {
+            setText(Prefs.tgChat(this@MainActivity))
+            hint = "chat id, например 123456789"
+            textSize = 12f
+        }
+
+        label("Токен бота")
+        box.addView(tokenIn)
+        label("Chat ID")
+        box.addView(chatIn)
+
+        box.addView(TextView(this).apply {
+            text = "Оповещения: каждая отправка в MAX, отвал сессии, тишина."
+            textSize = 10f
+            setTextColor(dim())
+            setPadding(0, dp(10), 0, 0)
+        })
+
+        box.addView(TextView(this).apply {
+            text = "Проверить отправку"
+            textSize = 13f
+            setTextColor(ACCENT)
+            setPadding(0, dp(14), 0, dp(6))
+            setOnClickListener {
+                saveTg(tokenIn.text.toString().trim(), chatIn.text.toString().trim())
+                Tg.send(this@MainActivity, "Проверка связи: SMS - MAX") { ok, err ->
+                    runOnUiThread {
+                        toast(if (ok) "Отправлено" else "Ошибка: " + err)
+                    }
+                }
+            }
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("Оповещения")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Сохранить") { _, _ ->
+                saveTg(tokenIn.text.toString().trim(), chatIn.text.toString().trim())
+                toast("Сохранено")
+            }
+            .setNegativeButton("Отмена", null)
+            .create().also { showDark(it) }
+    }
+
+    private fun saveTg(token: String, chat: String) {
+        getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
+            .putString(Prefs.KEY_TG_TOKEN, token)
+            .putString(Prefs.KEY_TG_CHAT, chat)
+            .apply()
     }
 
     /** Просим систему не оптимизировать батарею: иначе MIUI душит процесс. */
@@ -1229,6 +1379,11 @@ class MainActivity : Activity() {
             if (item != null) {
                 Queue.remove(this, item)
                 Journal.add(this, "ОТПРАВЛЕНО", item.from, item.text)
+                val chatName = if (hereId == item.chat && hereTitle.isNotEmpty()) hereTitle else item.chat
+                Tg.send(
+                    this,
+                    "SMS отправлено в MAX\nОт: " + item.from + "\nЧат: " + chatName + "\n\n" + item.text
+                )
             }
             getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
                 .edit().putLong(Prefs.KEY_LAST_SENT, System.currentTimeMillis()).apply()
@@ -1389,6 +1544,18 @@ class MainActivity : Activity() {
               window.addEventListener('popstate', function(){ setTimeout(send, 400); });
               setInterval(send, 2000);
             })();
+        """.trimIndent()
+
+        /** Состояние страницы: есть ли редактор и не экран ли это входа. */
+        private val TICK_JS = """
+            (function(){
+              var ed = document.querySelector('[data-lexical-editor="true"]');
+              var b = document.body ? document.body.innerText : '';
+              var login = location.pathname.indexOf('login') >= 0 ||
+                          b.indexOf('Войдите в MAX') >= 0 ||
+                          b.indexOf('Войти по номеру телефона') >= 0;
+              return JSON.stringify({ editor: !!ed, login: login });
+            })()
         """.trimIndent()
 
         private val SEND_JS = """
