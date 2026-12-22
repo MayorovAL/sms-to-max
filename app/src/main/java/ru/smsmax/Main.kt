@@ -1,4 +1,4 @@
-﻿package ru.smsmax
+package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
@@ -62,6 +62,7 @@ object Prefs {
     const val KEY_TG_CHAT = "tg_chat"
     const val KEY_ALERT_AT = "alert_at"
     const val KEY_UNREAD_SEEN = "unread_seen"
+    const val KEY_LAST_SMS_DATE = "last_sms_date"
     const val KEY_TG_ON_SEND = "tg_on_send"
     const val KEY_TG_ON_SESSION = "tg_on_session"
     const val KEY_TG_ON_UNREAD = "tg_on_unread"
@@ -339,6 +340,10 @@ class SmsReceiver : BroadcastReceiver() {
                 chat = targetChat
             )
         )
+        // Запоминаем, до какого времени разобрали: чтобы досыл с диска не повторил.
+        context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
+            .putLong(Prefs.KEY_LAST_SMS_DATE, System.currentTimeMillis())
+            .apply()
         notifyCaught(context, from, body)
 
         MainActivity.current?.onNewSms()
@@ -616,6 +621,7 @@ class MainActivity : Activity() {
         // Стартуем всегда на списке чатов: конкретный чат открывается сам
         // по правилам, когда приходит SMS.
         web.loadUrl(HOME)
+        web.postDelayed({ scanMissedSms() }, 3000L)
         startTick()
         refreshHealth()
     }
@@ -768,6 +774,63 @@ class MainActivity : Activity() {
         toggleView.setTextColor(if (Prefs.enabled(this)) OK else ERR)
         footerView.text = "Правил: " + Rules.all(this).size + "\n" +
             (if (hereTitle.isNotEmpty()) "Открыт: " + hereTitle else "Чат не открыт")
+    }
+
+    /**
+     * Досыл пропущенного: если приложение лежало (перезагрузка, MIUI убила),
+     * входящее SMS не дошло. Читаем системную базу и добавляем в очередь то,
+     * что пришло после последней разобранной отметки.
+     */
+    private fun scanMissedSms() {
+        if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        try {
+            val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+            val last = prefs.getLong(Prefs.KEY_LAST_SMS_DATE, 0L)
+            if (last == 0L) {
+                // первый запуск: историю не трогаем, только ставим отметку
+                prefs.edit().putLong(Prefs.KEY_LAST_SMS_DATE, System.currentTimeMillis()).apply()
+                return
+            }
+
+            val cursor = contentResolver.query(
+                android.net.Uri.parse("content://sms/inbox"),
+                arrayOf("address", "body", "date"),
+                "date > ?", arrayOf(last.toString()), "date ASC"
+            ) ?: return
+
+            var newest = last
+            var queued = 0
+            cursor.use { c ->
+                val iAddr = c.getColumnIndex("address")
+                val iBody = c.getColumnIndex("body")
+                val iDate = c.getColumnIndex("date")
+                while (c.moveToNext() && queued < 20) {
+                    val addr = c.getString(iAddr) ?: ""
+                    val body = c.getString(iBody) ?: ""
+                    val date = c.getLong(iDate)
+                    if (date > newest) newest = date
+
+                    val rule = Rules.match(this, addr, body) ?: continue
+                    Queue.add(
+                        this,
+                        PendingSms(from = addr, text = body, receivedAt = date, chat = rule.chat)
+                    )
+                    Journal.add(this, "ДОСЛАНО [" + rule.name + "]", addr, body)
+                    queued++
+                }
+            }
+
+            prefs.edit().putLong(Prefs.KEY_LAST_SMS_DATE, newest).apply()
+            if (queued > 0) {
+                Log.i(TAG, "scanMissedSms: досылаю " + queued)
+                log.text = "Досылаю пропущенных: " + queued
+                drain()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "scanMissedSms: " + e.message)
+        }
     }
 
     private fun circle(color: Int): GradientDrawable = GradientDrawable().apply {
@@ -1566,6 +1629,9 @@ class MainActivity : Activity() {
         val need = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) {
             need.add(Manifest.permission.RECEIVE_SMS)
+        }
+        if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.READ_SMS)
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
