@@ -193,9 +193,10 @@ object Tg {
 
     fun send(ctx: Context, text: String, onDone: ((Boolean, String) -> Unit)? = null) {
         val app = ctx.applicationContext
+        val relay = Prefs.relay(app)
         val token = Prefs.tgToken(app)
         val chat = Prefs.tgChat(app)
-        if (token.isEmpty() || chat.isEmpty()) {
+        if (relay.isEmpty() && (token.isEmpty() || chat.isEmpty())) {
             onDone?.invoke(false, "не настроено")
             return
         }
