@@ -1,4 +1,4 @@
-package ru.smsmax
+﻿package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
@@ -151,7 +151,7 @@ object Journal {
 
     fun add(ctx: Context, kind: String, from: String, text: String) {
         val list = all(ctx).toMutableList()
-        val preview = text.replace("\n", " ").let { if (it.length > 60) it.take(60) + "…" else it }
+        val preview = text.replace("\n", " ").let { if (it.length > 60) it.take(60) + "..." else it }
         list.add(FMT.format(Date()) + "  " + kind + "  " + from + ": " + preview)
         while (list.size > LIMIT) list.removeAt(0)
 
@@ -315,7 +315,7 @@ class SmsReceiver : BroadcastReceiver() {
             @Suppress("DEPRECATION")
             android.app.Notification.Builder(context)
         }
-        val preview = if (body.length > 60) body.take(60) + "…" else body
+        val preview = if (body.length > 60) body.take(60) + "..." else body
         nm.notify(
             (System.currentTimeMillis() and 0xFFFFFF).toInt(),
             builder.setSmallIcon(android.R.drawable.ic_dialog_email)
@@ -449,7 +449,7 @@ class MainActivity : Activity() {
     fun onNewSms() {
         runOnUiThread {
             Log.i(TAG, "onNewSms: новое SMS, бужу экран")
-            // Без права «поверх других приложений» окно остаётся за локскрином,
+            // Без права "поверх других приложений" окно остаётся за локскрином,
             // WebView считается невидимым и рендерер замерзает.
             try {
                 if (!hasWindowFocus()) {
@@ -470,7 +470,7 @@ class MainActivity : Activity() {
     /**
      * MIUI замораживает приложение, когда гаснет экран: WebView перестаёт
      * исполнять JS, и отправка молча не происходит. Будим экран на время
-     * отправки — потом он гаснет сам.
+     * отправки - потом он гаснет сам.
      */
     private fun wakeUp() {
         try {
@@ -508,7 +508,7 @@ class MainActivity : Activity() {
 
     private fun health(): String {
         val state = if (Prefs.enabled(this)) "● ВКЛ" else "○ ВЫКЛ"
-        val path = currentUrl.removePrefix("https://web.max.ru").ifEmpty { "—" }
+        val path = currentUrl.removePrefix("https://web.max.ru").ifEmpty { "-" }
         val last = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
             .getLong(Prefs.KEY_LAST_SENT, 0L)
         val ago = when {
@@ -520,7 +520,7 @@ class MainActivity : Activity() {
         }
         val rules = Rules.all(this).size
         return state + " · MAX: " + path + " · отправлено: " + ago +
-            " · правил: " + rules + "   (тап — вкл/выкл)"
+            " · правил: " + rules + "   (тап - вкл/выкл)"
     }
 
     private fun refreshHealth() {
@@ -566,7 +566,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Право «поверх других приложений» — единственный способ поднимать окно из фона. */
+    /** Право "поверх других приложений" - единственный способ поднимать окно из фона. */
     private fun askOverlay() {
         try {
             if (android.provider.Settings.canDrawOverlays(this)) return
@@ -605,7 +605,7 @@ class MainActivity : Activity() {
 
             runOnUiThread {
                 if (id.isEmpty() || id == "-") {
-                    log.text = "Откройте нужный чат в MAX и нажмите «ID» ещё раз"
+                    log.text = "Откройте нужный чат в MAX и нажмите "ID" ещё раз"
                 } else {
                     chatId = id
                     getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
@@ -645,7 +645,7 @@ class MainActivity : Activity() {
 
         if (list.isEmpty()) {
             box.addView(TextView(this).apply {
-                text = "Правил пока нет — всё идёт по умолчанию."
+                text = "Правил пока нет - всё идёт по умолчанию."
                 textSize = 11f
                 setTextColor(Color.GRAY)
                 setPadding(0, dp(4), 0, dp(8))
@@ -779,7 +779,7 @@ class MainActivity : Activity() {
 
         label("Название")
         box.addView(nameIn)
-        label("ID чата — или нажмите «ID», чтобы взять из открытого чата")
+        label("ID чата - или нажмите "ID", чтобы взять из открытого чата")
         val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         chatRow.addView(chatIn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         chatRow.addView(btn("ID") {
@@ -879,7 +879,7 @@ class MainActivity : Activity() {
         }
 
         val cbFrom = CheckBox(this).apply {
-            text = "Добавлять строку «SMS от …»"
+            text = "Добавлять строку "SMS от ...""
             isChecked = Prefs.showFrom(this@MainActivity)
         }
         val cbTime = CheckBox(this).apply {
@@ -896,7 +896,7 @@ class MainActivity : Activity() {
         }
 
         box.addView(TextView(this).apply {
-            text = "Куда пересылать — в «Правилах». Здесь только внешний вид сообщения."
+            text = "Куда пересылать - в "Правилах". Здесь только внешний вид сообщения."
             textSize = 10f
             setTextColor(Color.GRAY)
             setPadding(0, dp(4), 0, dp(8))
@@ -907,7 +907,7 @@ class MainActivity : Activity() {
         box.addView(cbScreen)
 
         box.addView(TextView(this).apply {
-            text = "Снимите обе галки — уйдёт только текст SMS."
+            text = "Снимите обе галки - уйдёт только текст SMS."
             textSize = 10f
             setTextColor(Color.GRAY)
             setPadding(0, dp(6), 0, 0)
@@ -966,7 +966,7 @@ class MainActivity : Activity() {
         val target = first.chat.ifEmpty { chatId }
 
         if (target.isEmpty()) {
-            log.text = "Чат не задан: откройте чат в MAX и нажмите «ID»"
+            log.text = "Чат не задан: откройте чат в MAX и нажмите "ID""
             return
         }
 
@@ -976,9 +976,9 @@ class MainActivity : Activity() {
         pendingBody = format(first)
         Log.i(TAG, "drain: беру SMS от " + first.from + " -> чат " + target)
 
-        // Всегда грузим чат заново: страница могла «уехать» на список чатов,
-        // хотя адрес в строке остался прежним. Один лишний шаг — зато надёжно.
-        log.text = "Открываю чат " + target + " для SMS от " + first.from + "…"
+        // Всегда грузим чат заново: страница могла "уехать" на список чатов,
+        // хотя адрес в строке остался прежним. Один лишний шаг - зато надёжно.
+        log.text = "Открываю чат " + target + " для SMS от " + first.from + "..."
         openChat(target)
     }
 
@@ -991,7 +991,7 @@ class MainActivity : Activity() {
         busySince = System.currentTimeMillis()
         pendingFromQueue = null
         pendingBody = "ТЕСТ SMS→MAX " + System.currentTimeMillis()
-        log.text = "Тест…"
+        log.text = "Тест..."
         if (isHere(SAVED_ID)) injectNow() else openChat(SAVED_ID)
     }
 
@@ -1044,7 +1044,7 @@ class MainActivity : Activity() {
             }
             log.text = "Сбой [" + stage + "]: " + reason
             if (item != null && item.attempts + 1 >= MAX_ATTEMPTS) {
-                toast("SMS от " + item.from + " не ушло — проверьте телефон")
+                toast("SMS от " + item.from + " не ушло - проверьте телефон")
             }
         }
 
@@ -1053,7 +1053,7 @@ class MainActivity : Activity() {
         refreshHealth()
 
         // Страница могла уехать на список чатов: адрес верный, а маршрут не
-        // отрисован. Тогда просто грузим чат заново — это быстрее, чем ждать.
+        // отрисован. Тогда просто грузим чат заново - это быстрее, чем ждать.
         if (!ok && stage == "editor") {
             val retryChat = item?.chat?.ifEmpty { chatId } ?: chatId
             if (retryChat.isNotEmpty()) {
@@ -1068,7 +1068,7 @@ class MainActivity : Activity() {
             if (Queue.all(this).isEmpty()) {
                 sleepAgain()
                 // После успешной отправки возвращаемся на список чатов:
-                // так киоск стоит в нейтральном состоянии и не «залипает» в диалоге.
+                // так киоск стоит в нейтральном состоянии и не "залипает" в диалоге.
                 if (ok) web.loadUrl(HOME)
             }
         }, if (ok) 500L else 60_000L)
@@ -1305,7 +1305,7 @@ class ForwardService : Service() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (Prefs.enabled(context)) ForwardService.start(context)
-        // Для режима «экран всегда включён» окно должно подняться само:
+        // Для режима "экран всегда включён" окно должно подняться само:
         // без него нет ни WebView, ни отправки.
         if (Prefs.keepScreen(context)) {
             try {
