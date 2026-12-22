@@ -1,4 +1,4 @@
-﻿package ru.smsmax
+package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -22,6 +23,9 @@ import android.text.method.ScrollingMovementMethod
 import android.util.TypedValue
 import android.util.Log
 import android.view.ViewGroup
+import android.view.View
+import android.view.Gravity
+import android.widget.FrameLayout
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -337,6 +341,13 @@ class MainActivity : Activity() {
     private lateinit var log: TextView
     private var nowView: TextView? = null
     private var rulesDialog: AlertDialog? = null
+    private lateinit var panel: LinearLayout
+    private lateinit var scrim: View
+    private lateinit var toggleView: TextView
+    private lateinit var footerView: TextView
+    private lateinit var titleView: TextView
+    private lateinit var clockView: TextView
+    private lateinit var dotView: View
 
     private var chatId: String = ""
     private var busy = false
@@ -359,8 +370,10 @@ class MainActivity : Activity() {
 
         chatId = Prefs.chat(this)
 
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val root = FrameLayout(this).apply { setBackgroundColor(BG) }
         setContentView(root)
+
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
@@ -377,52 +390,130 @@ class MainActivity : Activity() {
                 }
             }
         }
-        root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        fun row(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-        fun add(bar: LinearLayout, title: String, action: () -> Unit) {
-            bar.addView(
-                btn(title, action),
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            )
+        // верхняя полоса
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setBackgroundColor(BAR)
+            setPadding(dp(12), 0, dp(12), 0)
         }
-
-        val bar1 = row()
-        add(bar1, "Вид") { showSettings() }
-        add(bar1, "ID") { grabId() }
-        add(bar1, "Чат") {
-            pendingBody = null
-            if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
+        top.addView(TextView(this).apply {
+            text = "\u2630"
+            textSize = 20f
+            setTextColor(TEXT_DIM)
+            setPadding(0, dp(10), dp(14), dp(10))
+            setOnClickListener { openPanel() }
+        })
+        titleView = TextView(this).apply {
+            text = "SMS - MAX"
+            textSize = 14f
+            setTextColor(TEXT)
         }
-        add(bar1, "Правила") { showRules() }
-        root.addView(bar1)
+        top.addView(titleView)
+        dotView = View(this).apply {
+            background = circle(OK)
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(8) }
+        }
+        top.addView(dotView)
+        top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        clockView = TextView(this).apply {
+            textSize = 11f
+            setTextColor(TEXT_DIM)
+        }
+        top.addView(clockView)
+        column.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)))
 
-        val bar2 = row()
-        add(bar2, "Журнал") { showJournal() }
-        add(bar2, "Очередь") { drain() }
-        add(bar2, "Тест") { selfTest() }
-        add(bar2, "Проба") { probe() }
-        root.addView(bar2)
+        column.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        nowView = TextView(this).apply {
-            textSize = 9f
-            setTextColor(Color.parseColor("#333333"))
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-            text = health()
+        // нижняя строка статуса
+        val status = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setBackgroundColor(BAR)
+            setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener { toggleEnabled() }
         }
-        root.addView(nowView)
+        status.addView(View(this).apply {
+            background = circle(OK)
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
+        })
+        nowView = TextView(this).apply {
+            textSize = 11f
+            setTextColor(TEXT_DIM)
+            text = health()
+        }
+        status.addView(nowView)
+        column.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)))
+
+        root.addView(column, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        // затемнение и панель
+        scrim = View(this).apply {
+            setBackgroundColor(0x8C000000.toInt())
+            visibility = View.GONE
+            setOnClickListener { closePanel() }
+        }
+        root.addView(scrim, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(PANEL)
+            translationX = -dp(PANEL_W).toFloat()
+            visibility = View.GONE
+            setPadding(0, dp(14), 0, dp(12))
+        }
+        panel.addView(TextView(this).apply {
+            text = "SMS - MAX"
+            textSize = 16f
+            setTextColor(TEXT)
+            setPadding(dp(18), 0, dp(18), dp(10))
+        })
+
+        toggleView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(OK)
+            setPadding(dp(18), dp(11), dp(18), dp(11))
+            setOnClickListener {
+                toggleEnabled()
+                closePanel()
+            }
+        }
+        panel.addView(toggleView)
+        panel.addView(divider())
+
+        panel.addView(panelItem("\u2709", "Правила: куда пересылать") { showRules() })
+        panel.addView(panelItem("\u270E", "Вид сообщения") { showSettings() })
+        panel.addView(panelItem("#", "Взять ID чата") { grabId() })
+        panel.addView(panelItem("\u2261", "Журнал") { showJournal() })
+        panel.addView(divider())
+        panel.addView(panelItem("\u21BB", "Очередь") { drain() })
+        panel.addView(panelItem("\u2713", "Тест") { selfTest() })
+        panel.addView(panelItem("\u2699", "Проба") { probe() })
+
+        footerView = TextView(this).apply {
+            textSize = 11f
+            setTextColor(TEXT_DIM)
+            setPadding(dp(18), dp(14), dp(18), dp(6))
+        }
+        panel.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        panel.addView(footerView)
 
         log = TextView(this).apply {
-            setBackgroundColor(Color.parseColor("#101010"))
-            setTextColor(Color.parseColor("#00E676"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setPadding(12, 6, 12, 6)
+            setTextColor(Color.parseColor("#7d8794"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            setPadding(dp(18), 0, dp(18), 0)
             movementMethod = ScrollingMovementMethod()
-            text = "v7 · " + statusLine()
+            text = statusLine()
         }
-        root.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100)))
+        panel.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
+
+        root.addView(panel, FrameLayout.LayoutParams(dp(PANEL_W), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            gravity = android.view.Gravity.START
+        })
 
         askPermissions()
         askBattery()
@@ -431,6 +522,7 @@ class MainActivity : Activity() {
         if (Prefs.enabled(this)) ForwardService.start(this)
         if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
         startTick()
+        refreshHealth()
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -507,8 +599,8 @@ class MainActivity : Activity() {
     }
 
     private fun health(): String {
-        val state = if (Prefs.enabled(this)) "● ВКЛ" else "○ ВЫКЛ"
-        val path = currentUrl.removePrefix("https://web.max.ru").ifEmpty { "-" }
+        val state = if (Prefs.enabled(this)) "ВКЛ" else "ВЫКЛ"
+        val path = currentUrl.removePrefix("https://web.max.ru").ifEmpty { "нет чата" }
         val last = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
             .getLong(Prefs.KEY_LAST_SENT, 0L)
         val ago = when {
@@ -518,13 +610,57 @@ class MainActivity : Activity() {
                 if (m < 1) "только что" else m.toString() + " мин назад"
             }
         }
-        val rules = Rules.all(this).size
-        return state + " · MAX: " + path + " · отправлено: " + ago +
-            " · правил: " + rules + "   (тап - вкл/выкл)"
+        return state + "  ·  " + path + "  ·  отправлено " + ago
     }
 
     private fun refreshHealth() {
         nowView?.text = health()
+        dotView.background = circle(if (Prefs.enabled(this)) OK else ERR)
+        clockView.text = TIME_FMT.format(Date()).take(5)
+        toggleView.text = if (Prefs.enabled(this)) "Пересылка включена" else "Пересылка выключена"
+        toggleView.setTextColor(if (Prefs.enabled(this)) OK else ERR)
+        footerView.text = "Правил: " + Rules.all(this).size + "\n" +
+            (if (chatId.isEmpty()) "Чат не задан" else "Чат: " + chatId)
+    }
+
+    private fun circle(color: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+    }
+
+    private fun divider(): View = View(this).apply {
+        setBackgroundColor(Color.parseColor("#232a33"))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            topMargin = dp(10)
+            bottomMargin = dp(10)
+        }
+    }
+
+    private fun panelItem(icon: String, label: String, action: () -> Unit): TextView =
+        TextView(this).apply {
+            text = icon + "    " + label
+            textSize = 13.5f
+            setTextColor(TEXT)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setOnClickListener {
+                closePanel()
+                action()
+            }
+        }
+
+    private fun openPanel() {
+        scrim.visibility = View.VISIBLE
+        panel.visibility = View.VISIBLE
+        panel.animate().translationX(0f).setDuration(180).start()
+    }
+
+    private fun closePanel() {
+        panel.animate().translationX(-dp(PANEL_W).toFloat()).setDuration(160)
+            .withEndAction {
+                panel.visibility = View.GONE
+                scrim.visibility = View.GONE
+            }
+            .start()
     }
 
     /**
@@ -1134,6 +1270,15 @@ class MainActivity : Activity() {
 
         private const val BRIDGE = "AndroidBridge"
         private const val TAG = "smsmax"
+        private const val PANEL_W = 258
+
+        private val BG = Color.parseColor("#0e1116")
+        private val BAR = Color.parseColor("#14171c")
+        private val PANEL = Color.parseColor("#171b21")
+        private val TEXT = Color.parseColor("#e8edf3")
+        private val TEXT_DIM = Color.parseColor("#8b95a3")
+        private val OK = Color.parseColor("#2ecc71")
+        private val ERR = Color.parseColor("#e74c3c")
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
