@@ -392,6 +392,8 @@ class MainActivity : Activity() {
     private var hereId: String = ""
     private var hereTitle: String = ""
     private var sessionLost = false
+    private var lastUnread = 0
+    private var lastUnreadAt = 0L
 
     // Палитра зависит от темы: тёмная по умолчанию, светлая по переключателю.
     private fun bg() = Color.parseColor(if (Prefs.light(this)) "#f2f4f7" else "#0e1116")
@@ -700,8 +702,20 @@ class MainActivity : Activity() {
 
         if (o.optBoolean("editor")) {
             sessionLost = false
-            return
         }
+
+        // MAX пишет количество непрочитанных прямо в заголовке страницы.
+        val unread = o.optInt("unread", 0)
+        if (unread > 0 && unread != lastUnread &&
+            System.currentTimeMillis() - lastUnreadAt > 120_000L
+        ) {
+            lastUnreadAt = System.currentTimeMillis()
+            val where = if (hereTitle.isNotEmpty()) "\nОткрыт: " + hereTitle else ""
+            Tg.send(this, "MAX: новое сообщение, непрочитанных " + unread + where)
+        }
+        lastUnread = unread
+
+        if (o.optBoolean("editor")) return
         if (!o.optBoolean("login") || sessionLost) return
 
         sessionLost = true
@@ -1583,7 +1597,10 @@ class MainActivity : Activity() {
               var login = location.pathname.indexOf('login') >= 0 ||
                           b.indexOf('Войдите в MAX') >= 0 ||
                           b.indexOf('Войти по номеру телефона') >= 0;
-              return JSON.stringify({ editor: !!ed, login: login });
+              var title = document.title || '';
+              var m = title.match(/(\d+)\s*непрочитан/);
+              var unread = m ? parseInt(m[1], 10) : (title.indexOf('непрочитан') >= 0 ? 1 : 0);
+              return JSON.stringify({ editor: !!ed, login: login, unread: unread });
             })()
         """.trimIndent()
 
