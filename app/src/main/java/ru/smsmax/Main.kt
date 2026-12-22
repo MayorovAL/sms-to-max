@@ -55,6 +55,7 @@ object Prefs {
     const val KEY_LAST_SENT = "last_sent"
     const val KEY_ENABLED = "enabled"
     const val KEY_KEEP_SCREEN = "keep_screen"
+    const val KEY_LIGHT = "light_theme"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -66,6 +67,7 @@ object Prefs {
     fun prefix(ctx: Context): String = sp(ctx).getString(KEY_PREFIX, "") ?: ""
     fun enabled(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_ENABLED, true)
     fun keepScreen(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_KEEP_SCREEN, true)
+    fun light(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_LIGHT, false)
 
     fun digits(s: String): String = s.filter { it.isDigit() }
 
@@ -340,6 +342,13 @@ class MainActivity : Activity() {
     private var hereId: String = ""
     private var hereTitle: String = ""
 
+    // Палитра зависит от темы: тёмная по умолчанию, светлая по переключателю.
+    private fun bg() = Color.parseColor(if (Prefs.light(this)) "#f2f4f7" else "#0e1116")
+    private fun bar() = Color.parseColor(if (Prefs.light(this)) "#ffffff" else "#14171c")
+    private fun panel() = Color.parseColor(if (Prefs.light(this)) "#ffffff" else "#171b21")
+    private fun text() = Color.parseColor(if (Prefs.light(this)) "#16191d" else "#e8edf3")
+    private fun dim() = Color.parseColor(if (Prefs.light(this)) "#6b7480" else "#8b95a3")
+
     private var chatId: String = ""
     private var busy = false
     private var busySince: Long = 0L
@@ -352,6 +361,12 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         current = this
 
+        // Тема влияет на вид полей и чекбоксов в окнах, поэтому задаём её до вёрстки.
+        setTheme(
+            if (Prefs.light(this)) android.R.style.Theme_Material_Light_NoActionBar
+            else android.R.style.Theme_Material_NoActionBar
+        )
+
         // Показываемся поверх экрана блокировки: иначе после пробуждения окно
         // остаётся за ним, WebView считается невидимым и рендерер замерзает.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -361,7 +376,7 @@ class MainActivity : Activity() {
 
         chatId = Prefs.chat(this)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(BG) }
+        val root = FrameLayout(this).apply { setBackgroundColor(bg()) }
         setContentView(root)
 
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -399,20 +414,20 @@ class MainActivity : Activity() {
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            setBackgroundColor(BAR)
+            setBackgroundColor(bar())
             setPadding(dp(12), 0, dp(12), 0)
         }
         top.addView(TextView(this).apply {
             text = "\u2630"
             textSize = 20f
-            setTextColor(TEXT_DIM)
+            setTextColor(dim())
             setPadding(0, dp(10), dp(14), dp(10))
             setOnClickListener { openPanel() }
         })
         titleView = TextView(this).apply {
             text = "SMS - MAX"
             textSize = 14f
-            setTextColor(TEXT)
+            setTextColor(text())
         }
         top.addView(titleView)
         dotView = View(this).apply {
@@ -423,7 +438,7 @@ class MainActivity : Activity() {
         top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         clockView = TextView(this).apply {
             textSize = 11f
-            setTextColor(TEXT_DIM)
+            setTextColor(dim())
         }
         top.addView(clockView)
         column.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)))
@@ -434,7 +449,7 @@ class MainActivity : Activity() {
         val status = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            setBackgroundColor(BAR)
+            setBackgroundColor(bar())
             setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener { toggleEnabled() }
         }
@@ -445,7 +460,7 @@ class MainActivity : Activity() {
         status.addView(statusDot)
         nowView = TextView(this).apply {
             textSize = 11f
-            setTextColor(TEXT_DIM)
+            setTextColor(dim())
             text = health()
         }
         status.addView(nowView)
@@ -467,7 +482,7 @@ class MainActivity : Activity() {
 
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(PANEL)
+            setBackgroundColor(panel())
             translationX = -dp(PANEL_W).toFloat()
             visibility = View.GONE
             setPadding(0, dp(14), 0, dp(12))
@@ -475,7 +490,7 @@ class MainActivity : Activity() {
         panel.addView(TextView(this).apply {
             text = "SMS - MAX"
             textSize = 16f
-            setTextColor(TEXT)
+            setTextColor(text())
             setPadding(dp(18), 0, dp(18), dp(10))
         })
 
@@ -499,10 +514,15 @@ class MainActivity : Activity() {
         panel.addView(panelItem("\u21BB", "Очередь") { drain() })
         panel.addView(panelItem("\u2713", "Тест") { selfTest() })
         panel.addView(panelItem("\u2699", "Проба") { probe() })
+        panel.addView(
+            panelItem("\u25D1", if (Prefs.light(this)) "Тема: светлая" else "Тема: тёмная") {
+                toggleTheme()
+            }
+        )
 
         footerView = TextView(this).apply {
             textSize = 11f
-            setTextColor(TEXT_DIM)
+            setTextColor(dim())
             setPadding(dp(18), dp(14), dp(18), dp(6))
         }
         panel.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
@@ -655,7 +675,7 @@ class MainActivity : Activity() {
         TextView(this).apply {
             text = icon + "    " + label
             textSize = 13.5f
-            setTextColor(TEXT)
+            setTextColor(text())
             setPadding(dp(18), dp(12), dp(18), dp(12))
             setOnClickListener {
                 closePanel()
@@ -673,12 +693,12 @@ class MainActivity : Activity() {
     private fun showDark(d: AlertDialog): AlertDialog {
         d.setOnShowListener {
             d.window?.setBackgroundDrawable(GradientDrawable().apply {
-                setColor(PANEL)
+                setColor(panel())
                 cornerRadius = dp(18).toFloat()
             })
             d.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(ACCENT)
-            d.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(TEXT_DIM)
-            d.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(TEXT_DIM)
+            d.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(dim())
+            d.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(dim())
         }
         d.show()
         return d
@@ -712,6 +732,13 @@ class MainActivity : Activity() {
         refreshHealth()
         toast(if (next) "Пересылка включена" else "Пересылка выключена")
         if (next) ForwardService.start(this) else ForwardService.refresh(this)
+    }
+
+    private fun toggleTheme() {
+        val next = !Prefs.light(this)
+        getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(Prefs.KEY_LIGHT, next).apply()
+        recreate()
     }
 
     /** Просим систему не оптимизировать батарею: иначе MIUI душит процесс. */
@@ -790,13 +817,13 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(4), dp(12), dp(4))
-            setBackgroundColor(PANEL)
+            setBackgroundColor(panel())
         }
 
         box.addView(TextView(this).apply {
             text = "Сверху вниз. Первое совпадение выигрывает."
             textSize = 11f
-            setTextColor(TEXT_DIM)
+            setTextColor(dim())
             setPadding(dp(6), dp(2), dp(6), dp(10))
         })
 
@@ -804,7 +831,7 @@ class MainActivity : Activity() {
             box.addView(TextView(this).apply {
                 text = "Правил нет. Пока их нет, SMS никуда не пересылаются."
                 textSize = 12f
-                setTextColor(TEXT_DIM)
+                setTextColor(dim())
                 setPadding(dp(6), dp(6), dp(6), dp(16))
             })
         }
@@ -814,14 +841,14 @@ class MainActivity : Activity() {
             col.addView(TextView(this).apply {
                 text = r.name
                 textSize = 14f
-                setTextColor(TEXT)
+                setTextColor(text())
             })
             col.addView(TextView(this).apply {
                 text = "чат " + r.chat +
                     (if (r.from.isNotEmpty()) "  ·  от " + r.from else "") +
                     (if (r.text.isNotEmpty()) "  ·  " + r.text else "")
                 textSize = 11f
-                setTextColor(TEXT_DIM)
+                setTextColor(dim())
                 setPadding(0, dp(2), 0, 0)
             })
 
@@ -835,7 +862,7 @@ class MainActivity : Activity() {
             row.addView(TextView(this).apply {
                 text = "\u2715"
                 textSize = 16f
-                setTextColor(TEXT_DIM)
+                setTextColor(dim())
                 setPadding(dp(12), dp(4), dp(6), dp(4))
                 setOnClickListener { removeRule(r) }
             })
@@ -1323,11 +1350,6 @@ class MainActivity : Activity() {
         private const val TAG = "smsmax"
         private const val PANEL_W = 258
 
-        private val BG = Color.parseColor("#0e1116")
-        private val BAR = Color.parseColor("#14171c")
-        private val PANEL = Color.parseColor("#171b21")
-        private val TEXT = Color.parseColor("#e8edf3")
-        private val TEXT_DIM = Color.parseColor("#8b95a3")
         private val OK = Color.parseColor("#2ecc71")
         private val ERR = Color.parseColor("#e74c3c")
         private val ACCENT = Color.parseColor("#00a7ff")
@@ -1380,8 +1402,8 @@ class MainActivity : Activity() {
               var B = window.__BRIDGE__;
               function done(o){ try { B.onResult(JSON.stringify(o)); } catch(e){} }
 
-              var TEXT = '__TEXT__';
-              var WANT = TEXT.trim();
+              var text() = '__TEXT__';
+              var WANT = text().trim();
               var SEQ = (window.__seq || 0) + 1;
               window.__seq = SEQ;
               function alive(){ return window.__seq === SEQ; }
@@ -1405,7 +1427,7 @@ class MainActivity : Activity() {
               function paste(ed){
                 try {
                   var dt = new DataTransfer();
-                  dt.setData('text/plain', TEXT);
+                  dt.setData('text/plain', text());
                   ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles:true, cancelable:true}));
                 } catch(e) {}
               }
