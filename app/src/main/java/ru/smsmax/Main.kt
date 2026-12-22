@@ -1,4 +1,4 @@
-package ru.smsmax
+﻿package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
@@ -1569,8 +1569,8 @@ class MainActivity : Activity() {
               var B = window.__BRIDGE__;
               function done(o){ try { B.onResult(JSON.stringify(o)); } catch(e){} }
 
-              var text() = '__TEXT__';
-              var WANT = text().trim();
+              var MSGTEXT = '__TEXT__';
+              var WANT = MSGTEXT.trim();
               var SEQ = (window.__seq || 0) + 1;
               window.__seq = SEQ;
               function alive(){ return window.__seq === SEQ; }
@@ -1594,7 +1594,7 @@ class MainActivity : Activity() {
               function paste(ed){
                 try {
                   var dt = new DataTransfer();
-                  dt.setData('text/plain', text());
+                  dt.setData('text/plain', MSGTEXT);
                   ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles:true, cancelable:true}));
                 } catch(e) {}
               }
