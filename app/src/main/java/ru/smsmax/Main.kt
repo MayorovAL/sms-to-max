@@ -1,4 +1,4 @@
-﻿package ru.smsmax
+package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
@@ -654,6 +654,21 @@ class MainActivity : Activity() {
         panel.animate().translationX(0f).setDuration(180).start()
     }
 
+    /** Приводим все окна к одному виду: тёмный фон, акцентные кнопки. */
+    private fun showDark(d: AlertDialog): AlertDialog {
+        d.setOnShowListener {
+            d.window?.setBackgroundDrawable(GradientDrawable().apply {
+                setColor(PANEL)
+                cornerRadius = dp(18).toFloat()
+            })
+            d.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(ACCENT)
+            d.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(TEXT_DIM)
+            d.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(TEXT_DIM)
+        }
+        d.show()
+        return d
+    }
+
     private fun closePanel() {
         panel.animate().translationX(-dp(PANEL_W).toFloat()).setDuration(160)
             .withEndAction {
@@ -809,7 +824,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Добавить правило") { _, _ -> editRule(null) }
             .setNegativeButton("Закрыть", null)
             .create()
-            .also { it.show() }
+            .also { showDark(it) }
     }
 
     private fun editDefault() {
@@ -867,7 +882,7 @@ class MainActivity : Activity() {
                 showRules()
             }
             .setNegativeButton("Отмена") { _, _ -> showRules() }
-            .show()
+            .create().also { showDark(it) }
     }
 
     private fun removeRule(r: Rule) {
@@ -973,7 +988,7 @@ class MainActivity : Activity() {
                 showRules()
             }
             .setNegativeButton("Отмена") { _, _ -> showRules() }
-            .show()
+            .create().also { showDark(it) }
     }
 
     private fun showJournal() {
@@ -996,7 +1011,7 @@ class MainActivity : Activity() {
                 getSharedPreferences("journal", Context.MODE_PRIVATE).edit().clear().apply()
                 log.text = "Журнал очищен"
             }
-            .show()
+            .create().also { showDark(it) }
     }
 
     private fun showSettings() {
@@ -1063,7 +1078,7 @@ class MainActivity : Activity() {
                 log.text = "Вид сохранён"
             }
             .setNegativeButton("Отмена", null)
-            .show()
+            .create().also { showDark(it) }
     }
 
     private fun openChat(id: String) {
@@ -1279,6 +1294,7 @@ class MainActivity : Activity() {
         private val TEXT_DIM = Color.parseColor("#8b95a3")
         private val OK = Color.parseColor("#2ecc71")
         private val ERR = Color.parseColor("#e74c3c")
+        private val ACCENT = Color.parseColor("#00a7ff")
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
