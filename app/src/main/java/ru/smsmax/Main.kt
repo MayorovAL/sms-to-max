@@ -386,6 +386,9 @@ class MainActivity : Activity() {
                         hereTitle = (p.getOrNull(1) ?: "").trim().removePrefix("Окно чата с ")
                         runOnUiThread { refreshHealth() }
                     }
+                    // MAX переключает чаты без перезагрузки страницы, поэтому
+                    // следим за адресом из самой страницы.
+                    web.evaluateJavascript(NAV_JS, null)
                     refreshHealth()
                     if (!currentUrl.contains("max.ru")) return
                     if (pendingBody != null) injectNow() else drain()
@@ -523,7 +526,9 @@ class MainActivity : Activity() {
         askOverlay()
         applyScreenMode()
         if (Prefs.enabled(this)) ForwardService.start(this)
-        if (chatId.isEmpty()) web.loadUrl(HOME) else openChat(chatId)
+        // Стартуем всегда на списке чатов: конкретный чат открывается сам
+        // по правилам, когда приходит SMS.
+        web.loadUrl(HOME)
         startTick()
         refreshHealth()
     }
@@ -1257,6 +1262,18 @@ class MainActivity : Activity() {
         fun onResult(payload: String) {
             runOnUiThread { onBridgeResult(payload) }
         }
+
+        /** Прилетает из страницы: "путь|название чата". */
+        @JavascriptInterface
+        fun onHere(data: String) {
+            val p = data.split("|", limit = 2)
+            val id = (p.getOrNull(0) ?: "").trim().trim('/')
+            val title = (p.getOrNull(1) ?: "").trim().removePrefix("Окно чата с ")
+            if (id == hereId && title == hereTitle) return
+            hereId = id
+            hereTitle = title
+            runOnUiThread { refreshHealth() }
+        }
     }
 
     private fun btn(title: String, onClick: () -> Unit) =
@@ -1335,6 +1352,27 @@ class MainActivity : Activity() {
               var t = h2 ? (h2.textContent||'').trim() : '';
               return p + '|' + t;
             })()
+        """.trimIndent()
+
+        /** Сообщает в приложение, что пользователь переключил чат. */
+        private val NAV_JS = """
+            (function(){
+              if (window.__navHooked) return;
+              window.__navHooked = true;
+              function send(){
+                try {
+                  var h2 = document.querySelector('h2');
+                  var t = h2 ? (h2.textContent||'').trim() : '';
+                  window.AndroidBridge.onHere(location.pathname + '|' + t);
+                } catch(e) {}
+              }
+              var ps = history.pushState;
+              history.pushState = function(){ ps.apply(this, arguments); setTimeout(send, 400); };
+              var rs = history.replaceState;
+              history.replaceState = function(){ rs.apply(this, arguments); setTimeout(send, 400); };
+              window.addEventListener('popstate', function(){ setTimeout(send, 400); });
+              setInterval(send, 2000);
+            })();
         """.trimIndent()
 
         private val SEND_JS = """
