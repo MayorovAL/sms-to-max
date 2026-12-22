@@ -61,6 +61,7 @@ object Prefs {
     const val KEY_TG_TOKEN = "tg_token"
     const val KEY_TG_CHAT = "tg_chat"
     const val KEY_ALERT_AT = "alert_at"
+    const val KEY_UNREAD_SEEN = "unread_seen"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -705,15 +706,16 @@ class MainActivity : Activity() {
         }
 
         // MAX пишет количество непрочитанных прямо в заголовке страницы.
+        // Уведомляем только когда стало БОЛЬШЕ, чем мы уже сообщали.
         val unread = o.optInt("unread", 0)
-        if (unread > 0 && unread != lastUnread &&
-            System.currentTimeMillis() - lastUnreadAt > 120_000L
-        ) {
-            lastUnreadAt = System.currentTimeMillis()
-            val where = if (hereTitle.isNotEmpty()) "\nОткрыт: " + hereTitle else ""
-            Tg.send(this, "MAX: новое сообщение, непрочитанных " + unread + where)
+        val prefsU = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        val seen = prefsU.getInt(Prefs.KEY_UNREAD_SEEN, 0)
+        if (unread == 0) {
+            if (seen != 0) prefsU.edit().putInt(Prefs.KEY_UNREAD_SEEN, 0).apply()
+        } else if (unread > seen) {
+            prefsU.edit().putInt(Prefs.KEY_UNREAD_SEEN, unread).apply()
+            notifyUnread(unread)
         }
-        lastUnread = unread
 
         if (o.optBoolean("editor")) return
         if (!o.optBoolean("login") || sessionLost) return
@@ -914,6 +916,19 @@ class MainActivity : Activity() {
             .putString(Prefs.KEY_TG_TOKEN, token)
             .putString(Prefs.KEY_TG_CHAT, chat)
             .apply()
+    }
+
+    /** Пытаемся узнать, от кого непрочитанное, и отправляем в Телеграм. */
+    private fun notifyUnread(count: Int) {
+        web.evaluateJavascript(UNREAD_JS) { raw ->
+            val name = try {
+                JSONTokener(raw).nextValue() as? String
+            } catch (e: Exception) {
+                null
+            } ?: ""
+            val from = if (name.isNotEmpty()) "\nОт: " + name else ""
+            Tg.send(this, "MAX: новое сообщение, непрочитанных " + count + from)
+        }
     }
 
     /** Просим систему не оптимизировать батарею: иначе MIUI душит процесс. */
@@ -1601,6 +1616,28 @@ class MainActivity : Activity() {
               var m = title.match(/(\d+)\s*непрочитан/);
               var unread = m ? parseInt(m[1], 10) : (title.indexOf('непрочитан') >= 0 ? 1 : 0);
               return JSON.stringify({ editor: !!ed, login: login, unread: unread });
+            })()
+        """.trimIndent()
+
+        /**
+         * Ищем в списке чатов строку с непрочитанным и берём её название.
+         * Эвристика: в строке есть отдельное число (счётчик) и заголовок.
+         */
+        private val UNREAD_JS = """
+            (function(){
+              var names = document.querySelectorAll('h3');
+              for (var i = 0; i < names.length; i++) {
+                var el = names[i];
+                var row = el.closest('button') || el.closest('li') || el.parentElement;
+                if (!row) continue;
+                var lines = (row.innerText || '').split('\n');
+                for (var j = 0; j < lines.length; j++) {
+                  if (/^\d{1,3}$/.test(lines[j].trim())) {
+                    return el.textContent.trim();
+                  }
+                }
+              }
+              return '';
             })()
         """.trimIndent()
 
