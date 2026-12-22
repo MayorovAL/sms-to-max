@@ -66,6 +66,7 @@ object Prefs {
     const val KEY_TG_ON_SEND = "tg_on_send"
     const val KEY_TG_ON_SESSION = "tg_on_session"
     const val KEY_TG_ON_UNREAD = "tg_on_unread"
+    const val KEY_RELAY = "relay_url"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -83,6 +84,7 @@ object Prefs {
     fun tgOnSend(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_SEND, true)
     fun tgOnSession(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_SESSION, true)
     fun tgOnUnread(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_UNREAD, true)
+    fun relay(ctx: Context): String = sp(ctx).getString(KEY_RELAY, "") ?: ""
 
     fun digits(s: String): String = s.filter { it.isDigit() }
 
@@ -201,18 +203,23 @@ object Tg {
             var ok = false
             var err = ""
             try {
-                val conn = URL("https://api.telegram.org/bot" + token + "/sendMessage")
-                    .openConnection() as HttpURLConnection
+                val target = if (relay.isNotEmpty()) relay
+                    else "https://api.telegram.org/bot" + token + "/sendMessage"
+                val conn = URL(target).openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.doOutput = true
                 conn.connectTimeout = 10000
                 conn.readTimeout = 10000
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                val body = JSONObject().apply {
-                    put("chat_id", chat)
-                    put("text", text)
-                    put("disable_web_page_preview", true)
-                }.toString()
+                val body = if (relay.isNotEmpty()) {
+                    JSONObject().put("text", text).toString()
+                } else {
+                    JSONObject().apply {
+                        put("chat_id", chat)
+                        put("text", text)
+                        put("disable_web_page_preview", true)
+                    }.toString()
+                }
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 ok = code in 200..299
@@ -943,6 +950,13 @@ class MainActivity : Activity() {
             textSize = 12f
         }
 
+        val relayIn = EditText(this).apply {
+            setText(Prefs.relay(this@MainActivity))
+            hint = "адрес релея, если Телеграм блокируется"
+            textSize = 12f
+        }
+        label("Релей (необязательно)")
+        box.addView(relayIn)
         label("Токен бота")
         box.addView(tokenIn)
         label("Chat ID")
@@ -979,6 +993,9 @@ class MainActivity : Activity() {
             setPadding(0, dp(14), 0, dp(6))
             setOnClickListener {
                 saveTg(tokenIn.text.toString().trim(), chatIn.text.toString().trim())
+                getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
+                    .putString(Prefs.KEY_RELAY, relayIn.text.toString().trim())
+                    .apply()
                 Tg.send(this@MainActivity, "Проверка связи: SMS - MAX") { ok, err ->
                     runOnUiThread {
                         toast(if (ok) "Отправлено" else "Ошибка: " + err)
@@ -992,6 +1009,9 @@ class MainActivity : Activity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Сохранить") { _, _ ->
                 saveTg(tokenIn.text.toString().trim(), chatIn.text.toString().trim())
+                getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
+                    .putString(Prefs.KEY_RELAY, relayIn.text.toString().trim())
+                    .apply()
                 getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
                     .putBoolean(Prefs.KEY_TG_ON_SEND, cbSend.isChecked)
                     .putBoolean(Prefs.KEY_TG_ON_SESSION, cbSession.isChecked)
