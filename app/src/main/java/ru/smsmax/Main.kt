@@ -452,7 +452,13 @@ class MainActivity : Activity() {
                     web.evaluateJavascript(NAV_JS, null)
                     refreshHealth()
                     if (!currentUrl.contains("max.ru")) return
-                    if (pendingBody != null) injectNow() else drain()
+                    if (pendingBody != null) {
+                        // Даём SPA время отрисовать чат: если вставить сразу после
+                        // onPageFinished, скрипт гибнет при перерисовке и ответа нет.
+                        web.postDelayed({ if (pendingBody != null) injectNow() }, 2500L)
+                    } else {
+                        drain()
+                    }
                 }
             }
         }
