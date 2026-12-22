@@ -1,4 +1,4 @@
-﻿package ru.smsmax
+package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
@@ -1290,8 +1290,7 @@ class MainActivity : Activity() {
         if (busy) {
             // Сторож: если ответ из браузера не пришёл, не висим вечно.
             if (System.currentTimeMillis() - busySince > 45_000L) {
-                log.text = "Сброс: перезагружаю страницу MAX"
-                Log.w(TAG, "watchdog: отправка зависла, перезагружаю страницу")
+                Log.w(TAG, "watchdog: отправка зависла, повторяю")
                 val head = Queue.all(this).firstOrNull()
                 val retry = head?.chat?.ifEmpty { chatId } ?: chatId
                 // Гасим старую попытку в странице, иначе она допишет текст поверх новой.
@@ -1299,9 +1298,23 @@ class MainActivity : Activity() {
                 busy = false
                 pendingFromQueue = null
                 pendingBody = null
-                // Грузим именно нужный чат: перезагрузка текущей страницы могла
-                // вернуть список чатов вместо диалога.
-                if (retry.isNotEmpty()) openChat(retry) else web.reload()
+
+                if (retry.isEmpty()) {
+                    web.reload()
+                    return
+                }
+                // В нужном чате - просто повторяем вставку, без перезагрузки.
+                if (hereId == retry && head != null) {
+                    log.text = "Повтор отправки в " + retry + "..."
+                    pendingFromQueue = head
+                    pendingBody = format(head)
+                    busy = true
+                    busySince = System.currentTimeMillis()
+                    injectNow()
+                } else {
+                    log.text = "Сброс: открываю чат " + retry + "..."
+                    openChat(retry)
+                }
                 return
             } else {
                 return
@@ -1328,10 +1341,14 @@ class MainActivity : Activity() {
         pendingBody = format(first)
         Log.i(TAG, "drain: беру SMS от " + first.from + " -> чат " + target)
 
-        // Всегда грузим чат заново: страница могла "уехать" на список чатов,
-        // хотя адрес в строке остался прежним. Один лишний шаг - зато надёжно.
-        log.text = "Открываю чат " + target + " для SMS от " + first.from + "..."
-        openChat(target)
+        // Если нужный чат уже открыт - не перезагружаем страницу, шлём сразу.
+        if (hereId == target && hereTitle.isNotEmpty()) {
+            log.text = "Отправляю в " + hereTitle + "..."
+            injectNow()
+        } else {
+            log.text = "Открываю чат " + target + "..."
+            openChat(target)
+        }
     }
 
     private fun selfTest() {
