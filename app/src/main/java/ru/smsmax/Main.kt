@@ -591,6 +591,7 @@ class MainActivity : Activity() {
             }
         )
         panel.addView(panelItem("\u2709", "Оповещения в Telegram") { showAlerts() })
+        panel.addView(panelItem("\u2691", "Разрешения MIUI") { showMiui() })
 
         footerView = TextView(this).apply {
             textSize = 11f
@@ -1007,6 +1008,86 @@ class MainActivity : Activity() {
             .putString(Prefs.KEY_TG_TOKEN, token)
             .putString(Prefs.KEY_TG_CHAT, chat)
             .apply()
+    }
+
+    /** Открываем скрытые настройки MIUI: их нет в обычном меню. */
+    private fun showMiui() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(6))
+        }
+        box.addView(TextView(this).apply {
+            text = "Включите всё, что относится к пересылке: без этого MIUI будет глушить приложение."
+            textSize = 11f
+            setTextColor(dim())
+            setPadding(dp(6), dp(4), dp(6), dp(10))
+        })
+
+        val items = listOf(
+            "Автозапуск" to "autostart",
+            "Экономия батареи" to "battery",
+            "Разрешения приложения" to "permissions",
+            "Детали приложения" to "app"
+        )
+        items.forEach { pair ->
+            box.addView(TextView(this).apply {
+                text = pair.first
+                textSize = 14f
+                setTextColor(text())
+                setPadding(dp(6), dp(14), dp(6), dp(14))
+                setOnClickListener {
+                    closePanel()
+                    openMiui(pair.second)
+                }
+            })
+            box.addView(divider())
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Настройки MIUI")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Закрыть", null)
+            .create().also { showDark(it) }
+    }
+
+    private fun openMiui(which: String) {
+        val candidates = when (which) {
+            "autostart" -> listOf(
+                "com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity"
+            )
+            "battery" -> listOf(
+                "com.miui.powerkeeper/.ui.HiddenAppsConfigActivity",
+                "com.miui.securitycenter/com.miui.powercenter.PowerSettings"
+            )
+            "permissions" -> listOf(
+                "com.miui.securitycenter/com.miui.permcenter.permissions.PermissionsEditorActivity"
+            )
+            else -> emptyList()
+        }
+
+        for (c in candidates) {
+            try {
+                val i = Intent().apply {
+                    setClassName(c.substringBefore("/"), c.substringAfter("/").trimStart('.'))
+                    if (which == "permissions") putExtra("extra_pkgname", packageName)
+                }
+                startActivity(i)
+                return
+            } catch (e: Exception) {
+            }
+        }
+
+        // если прошивка не MIUI или экран переименован - открываем обычные детали
+        try {
+            startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + packageName)
+                )
+            )
+        } catch (e: Exception) {
+            toast("Не удалось открыть настройки")
+        }
     }
 
     /** Пытаемся узнать, от кого непрочитанное, и отправляем в Телеграм. */
