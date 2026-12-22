@@ -67,6 +67,11 @@ object Prefs {
     const val KEY_TG_ON_SESSION = "tg_on_session"
     const val KEY_TG_ON_UNREAD = "tg_on_unread"
     const val KEY_RELAY = "relay_url"
+    const val KEY_WATCH_MODE = "watch_mode"      // all | list
+    const val KEY_WATCH_NAMES = "watch_names"    // JSON-массив названий чатов
+    const val KEY_WATCH_MUTED = "watch_muted"    // считать заглушённые чаты
+    const val KEY_UNREAD_MAP = "unread_map"      // JSON: название -> последний счётчик
+    const val KEY_CHAT_IDS = "chat_ids"          // JSON: название -> id, подтягивается при открытии
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -85,6 +90,62 @@ object Prefs {
     fun tgOnSession(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_SESSION, true)
     fun tgOnUnread(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_UNREAD, true)
     fun relay(ctx: Context): String = sp(ctx).getString(KEY_RELAY, "") ?: ""
+    fun watchMuted(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_WATCH_MUTED, true)
+
+    /** "all" - все чаты, "list" - только выбранные. */
+    fun watchMode(ctx: Context): String = sp(ctx).getString(KEY_WATCH_MODE, "all") ?: "all"
+
+    fun watchNames(ctx: Context): MutableSet<String> {
+        val out = mutableSetOf<String>()
+        val raw = sp(ctx).getString(KEY_WATCH_NAMES, null) ?: return out
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) out.add(arr.getString(i))
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    fun saveWatchNames(ctx: Context, names: Set<String>) {
+        val arr = JSONArray()
+        names.forEach { arr.put(it) }
+        sp(ctx).edit().putString(KEY_WATCH_NAMES, arr.toString()).apply()
+    }
+
+    /** Счётчики непрочитанных по чатам: чтобы знать, где стало больше. */
+    fun unreadMap(ctx: Context): JSONObject {
+        val raw = sp(ctx).getString(KEY_UNREAD_MAP, null) ?: return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            JSONObject()
+        }
+    }
+
+    fun chatIds(ctx: Context): JSONObject {
+        val raw = sp(ctx).getString(KEY_CHAT_IDS, null) ?: return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            JSONObject()
+        }
+    }
+
+    /**
+     * MAX не отдаёт id чата в разметке списка, зато пишет его в адрес при
+     * открытии. Поэтому запоминаем пару название -> id по мере работы и потом
+     * показываем её в настройках.
+     */
+    fun rememberChatId(ctx: Context, name: String, id: String) {
+        if (name.isEmpty() || id.isEmpty() || id == "0") return
+        val o = chatIds(ctx)
+        if (o.optString(name, "") == id) return
+        try {
+            o.put(name, id)
+            sp(ctx).edit().putString(KEY_CHAT_IDS, o.toString()).apply()
+        } catch (e: Exception) {
+        }
+    }
 
     fun digits(s: String): String = s.filter { it.isDigit() }
 
@@ -718,6 +779,9 @@ class MainActivity : Activity() {
                 drain()
                 refreshHealth()
                 web.evaluateJavascript(TICK_JS) { raw -> checkSession(raw) }
+                if (Prefs.tgOnUnread(this@MainActivity)) {
+                    web.evaluateJavascript(CHATS_JS) { raw -> processUnread(raw) }
+                }
                 web.postDelayed(this, 20_000L)
             }
         }, 20_000L)
@@ -738,18 +802,6 @@ class MainActivity : Activity() {
 
         if (o.optBoolean("editor")) {
             sessionLost = false
-        }
-
-        // MAX пишет количество непрочитанных прямо в заголовке страницы.
-        // Уведомляем только когда стало БОЛЬШЕ, чем мы уже сообщали.
-        val unread = o.optInt("unread", 0)
-        val prefsU = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
-        val seen = prefsU.getInt(Prefs.KEY_UNREAD_SEEN, 0)
-        if (unread == 0) {
-            if (seen != 0) prefsU.edit().putInt(Prefs.KEY_UNREAD_SEEN, 0).apply()
-        } else if (unread > seen) {
-            prefsU.edit().putInt(Prefs.KEY_UNREAD_SEEN, unread).apply()
-            notifyUnread(unread)
         }
 
         if (o.optBoolean("editor")) return
@@ -989,10 +1041,29 @@ class MainActivity : Activity() {
             text = "О новых сообщениях в MAX"
             isChecked = Prefs.tgOnUnread(this@MainActivity)
         }
+        val cbMuted = CheckBox(this).apply {
+            text = "Считать заглушённые чаты"
+            isChecked = Prefs.watchMuted(this@MainActivity)
+            textSize = 12.5f
+        }
+        val scopeView = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(ACCENT)
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        fun refreshScope() {
+            scopeView.text = if (Prefs.watchMode(this) == "all") "Чаты: все  >  выбрать"
+            else "Чаты: выбрано " + Prefs.watchNames(this).size + "  >  изменить"
+        }
+        refreshScope()
+        scopeView.setOnClickListener { showWatchChats { refreshScope() } }
+
         label("Что присылать")
         box.addView(cbSend)
         box.addView(cbSession)
         box.addView(cbUnread)
+        box.addView(scopeView)
+        box.addView(cbMuted)
 
         box.addView(TextView(this).apply {
             text = "Оповещения: каждая отправка в MAX, отвал сессии, тишина."
@@ -1032,6 +1103,7 @@ class MainActivity : Activity() {
                     .putBoolean(Prefs.KEY_TG_ON_SEND, cbSend.isChecked)
                     .putBoolean(Prefs.KEY_TG_ON_SESSION, cbSession.isChecked)
                     .putBoolean(Prefs.KEY_TG_ON_UNREAD, cbUnread.isChecked)
+                    .putBoolean(Prefs.KEY_WATCH_MUTED, cbMuted.isChecked)
                     .apply()
                 toast("Сохранено")
             }
@@ -1044,6 +1116,104 @@ class MainActivity : Activity() {
             .putString(Prefs.KEY_TG_TOKEN, token)
             .putString(Prefs.KEY_TG_CHAT, chat)
             .apply()
+    }
+
+    /**
+     * Выбор чатов для уведомлений. Список берём прямо со страницы MAX:
+     * названия и счётчики. id в разметке списка нет, он подтягивается, когда
+     * чат открывают (см. Prefs.rememberChatId), и показывается, если известен.
+     */
+    private fun showWatchChats(onClose: () -> Unit) {
+        web.evaluateJavascript(CHATS_JS) { raw ->
+            val s = try {
+                JSONTokener(raw ?: "").nextValue() as? String
+            } catch (e: Exception) {
+                null
+            }
+            val o = try {
+                JSONObject(s ?: "")
+            } catch (e: Exception) {
+                JSONObject()
+            }
+            runOnUiThread { buildWatchDialog(o.optJSONArray("chats") ?: JSONArray(), onClose) }
+        }
+    }
+
+    private fun buildWatchDialog(chats: JSONArray, onClose: () -> Unit) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(6))
+        }
+        val current = Prefs.watchNames(this)
+        val ids = Prefs.chatIds(this)
+        val modeAll = Prefs.watchMode(this) == "all"
+
+        val all = CheckBox(this).apply {
+            text = "Все чаты"
+            isChecked = modeAll
+        }
+        box.addView(all)
+
+        if (chats.length() == 0) {
+            box.addView(TextView(this).apply {
+                text = "Список не получен. Откройте в MAX список чатов (а не диалог) и повторите."
+                textSize = 11.5f
+                setTextColor(dim())
+                setPadding(0, dp(8), 0, dp(8))
+            })
+        }
+
+        val checks = mutableListOf<Pair<String, CheckBox>>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until chats.length()) {
+            val c = chats.optJSONObject(i) ?: continue
+            val name = c.optString("name", "").trim()
+            if (name.isEmpty() || !seen.add(name)) continue
+            val count = c.optInt("count", 0)
+            val muted = c.optBoolean("muted", false)
+            val id = ids.optString(name, "")
+            val cb = CheckBox(this).apply {
+                text = name +
+                    (if (count > 0) "  (" + count + (if (muted) ", тихий" else "") + ")" else "") +
+                    (if (id.isNotEmpty()) "  id " + id else "")
+                textSize = 12f
+                isChecked = !modeAll && current.contains(name)
+                isEnabled = !modeAll
+            }
+            checks.add(name to cb)
+            box.addView(cb)
+        }
+        all.setOnCheckedChangeListener { _, checked ->
+            checks.forEach { (_, cb) -> cb.isEnabled = !checked }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Какие чаты читать")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Сохранить") { _, _ ->
+                val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+                if (all.isChecked) {
+                    prefs.edit().putString(Prefs.KEY_WATCH_MODE, "all").apply()
+                } else {
+                    val chosen = checks.filter { it.second.isChecked }.map { it.first }.toSet()
+                    prefs.edit().putString(Prefs.KEY_WATCH_MODE, "list").apply()
+                    Prefs.saveWatchNames(this, chosen)
+                }
+                // Текущие счётчики запоминаем как есть: смена настроек не должна
+                // вываливать пачку уведомлений про старые непрочитанные.
+                val fresh = JSONObject()
+                for (i in 0 until chats.length()) {
+                    val c = chats.optJSONObject(i) ?: continue
+                    val name = c.optString("name", "").trim()
+                    val count = c.optInt("count", 0)
+                    if (name.isNotEmpty() && count > 0) fresh.put(name, count)
+                }
+                prefs.edit().putString(Prefs.KEY_UNREAD_MAP, fresh.toString()).apply()
+                onClose()
+                toast("Сохранено")
+            }
+            .setNegativeButton("Отмена", null)
+            .create().also { showDark(it) }
     }
 
     /** Открываем скрытые настройки MIUI: их нет в обычном меню. */
@@ -1126,31 +1296,65 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Пытаемся узнать, от кого непрочитанное, и отправляем в Телеграм. */
-    private fun notifyUnread(count: Int) {
-        if (!Prefs.tgOnUnread(this)) return
-        web.evaluateJavascript(UNREAD_JS) { raw ->
-            val s = try {
-                JSONTokener(raw).nextValue() as? String
-            } catch (e: Exception) {
-                null
-            } ?: return@evaluateJavascript
-
-            val o = try {
-                JSONObject(s)
-            } catch (e: Exception) {
-                return@evaluateJavascript
-            }
-            val loud = o.optInt("count", -1)
-            val name = o.optString("name", "")
-            val rows = o.optInt("rows", 0)
-
-            // Заглушённые чаты (серый счётчик) не считаем: они не требуют внимания.
-            if (loud == 0 && rows > 0) return@evaluateJavascript
-
-            val from = if (name.isNotEmpty()) "\nОт: " + name else ""
-            Tg.send(this, "MAX: новое сообщение, непрочитанных " + count + from)
+    /**
+     * Тик принёс список чатов со счётчиками непрочитанных. Сравниваем с тем,
+     * что видели в прошлый раз, и сообщаем только про рост.
+     *
+     * Настройки: все чаты или только выбранные, считать ли заглушённые.
+     * Прочитанные чаты (счётчик 0) забываем, иначе следующее сообщение в них
+     * не всплывёт.
+     */
+    private fun processUnread(raw: String?) {
+        val s = try {
+            JSONTokener(raw ?: "").nextValue() as? String
+        } catch (e: Exception) {
+            null
+        } ?: return
+        val o = try {
+            JSONObject(s)
+        } catch (e: Exception) {
+            return
         }
+        val arr = o.optJSONArray("chats") ?: return
+        // Список не отрисован (например, открыт диалог) - ничего не трогаем,
+        // иначе решим, что все чаты прочитаны, и потом пришлём всё заново.
+        if (arr.length() == 0) return
+
+        val seen = Prefs.unreadMap(this)
+        val mode = Prefs.watchMode(this)
+        val names = Prefs.watchNames(this)
+        val withMuted = Prefs.watchMuted(this)
+        val ids = Prefs.chatIds(this)
+
+        val keep = JSONObject()
+        val fresh = StringBuilder()
+        var changed = 0
+
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val name = c.optString("name", "").trim()
+            val count = c.optInt("count", 0)
+            if (name.isEmpty() || count <= 0) continue
+
+            keep.put(name, count)
+            if (c.optBoolean("muted", false) && !withMuted) continue
+            if (mode == "list" && !names.contains(name)) continue
+            if (count <= seen.optInt(name, 0)) continue
+
+            changed++
+            if (fresh.length < 600) {
+                fresh.append("\n- ").append(name)
+                val id = ids.optString(name, "")
+                if (id.isNotEmpty()) fresh.append(" (").append(id).append(")")
+                fresh.append(": ").append(count)
+            }
+        }
+
+        getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
+            .putString(Prefs.KEY_UNREAD_MAP, keep.toString())
+            .apply()
+
+        if (changed > 0) Tg.send(this, "MAX: новые сообщения" + fresh)
     }
 
     /** Просим систему не оптимизировать батарею: иначе MIUI душит процесс. */
@@ -1728,6 +1932,7 @@ class MainActivity : Activity() {
             if (id == hereId && title == hereTitle) return
             hereId = id
             hereTitle = title
+            Prefs.rememberChatId(this@MainActivity, title, id)
             runOnUiThread { refreshHealth() }
         }
     }
@@ -1845,34 +2050,41 @@ class MainActivity : Activity() {
         """.trimIndent()
 
         /**
-         * Ищем в списке чатов строку с непрочитанным и берём её название.
-         * Эвристика: в строке есть отдельное число (счётчик) и заголовок.
+         * Список чатов из боковой панели: название, счётчик непрочитанных,
+         * заглушён ли чат. Разметка MAX проверена на живом сайте (декабрь 2026):
+         * строка - button.cell, внутри h3 с названием и span.counter со счётчиком.
+         * У тихих чатов класс counter--mute, у обычных - counter--themed.
+         * Цвет оставлен запасным признаком: если классы переименуют, он спасёт.
          */
-        private val UNREAD_JS = """
+        private val CHATS_JS = """
             (function(){
+              var out = [];
               var names = document.querySelectorAll('h3');
-              var loud = 0, first = '';
               for (var i = 0; i < names.length; i++) {
                 var el = names[i];
                 var row = el.closest('button') || el.closest('li') || el.parentElement;
                 if (!row) continue;
-                var badge = null;
-                var all = row.querySelectorAll('*');
-                for (var j = 0; j < all.length; j++) {
-                  var t = (all[j].textContent || '').trim();
-                  if (/^\d{1,4}$/.test(t) && all[j].children.length === 0) { badge = all[j]; break; }
+                var name = (el.textContent || '').trim();
+                if (!name) continue;
+                var c = row.querySelector('.counter');
+                var count = 0, muted = false;
+                if (c) {
+                  var t = (c.textContent || '').trim();
+                  var m = t.match(/\d+/);
+                  count = m ? parseInt(m[0], 10) : 1;
+                  muted = (c.className || '').indexOf('counter--mute') >= 0;
+                  if (!muted) {
+                    var bg = getComputedStyle(c).backgroundColor || '';
+                    var mm = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+                    if (mm) {
+                      var r = +mm[1], g = +mm[2], b = +mm[3];
+                      if (Math.max(r, g, b) - Math.min(r, g, b) < 25) muted = true;
+                    }
+                  }
                 }
-                if (!badge) continue;
-                var bg = getComputedStyle(badge).backgroundColor || '';
-                var m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-                if (!m) continue;
-                var r = +m[1], g = +m[2], b = +m[3];
-                var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-                if (mx - mn < 25) continue;
-                loud++;
-                if (!first) first = el.textContent.trim();
+                out.push({ name: name, count: count, muted: muted });
               }
-              return JSON.stringify({ count: loud, name: first, rows: names.length });
+              return JSON.stringify({ rows: names.length, chats: out });
             })()
         """.trimIndent()
 
