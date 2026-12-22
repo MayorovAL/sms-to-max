@@ -1,4 +1,4 @@
-package ru.smsmax
+﻿package ru.smsmax
 
 import android.Manifest
 import android.app.Activity
@@ -62,6 +62,9 @@ object Prefs {
     const val KEY_TG_CHAT = "tg_chat"
     const val KEY_ALERT_AT = "alert_at"
     const val KEY_UNREAD_SEEN = "unread_seen"
+    const val KEY_TG_ON_SEND = "tg_on_send"
+    const val KEY_TG_ON_SESSION = "tg_on_session"
+    const val KEY_TG_ON_UNREAD = "tg_on_unread"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -76,6 +79,9 @@ object Prefs {
     fun light(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_LIGHT, false)
     fun tgToken(ctx: Context): String = sp(ctx).getString(KEY_TG_TOKEN, "") ?: ""
     fun tgChat(ctx: Context): String = sp(ctx).getString(KEY_TG_CHAT, "") ?: ""
+    fun tgOnSend(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_SEND, true)
+    fun tgOnSession(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_SESSION, true)
+    fun tgOnUnread(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_UNREAD, true)
 
     fun digits(s: String): String = s.filter { it.isDigit() }
 
@@ -729,7 +735,7 @@ class MainActivity : Activity() {
         Log.w(TAG, "сессия MAX истекла")
         log.text = "Сессия MAX истекла, нужен вход"
         refreshHealth()
-        Tg.send(this, "MAX: сессия истекла, нужен вход на телефоне")
+        if (Prefs.tgOnSession(this)) Tg.send(this, "MAX: сессия истекла, нужен вход на телефоне")
     }
 
     private fun health(): String {
@@ -878,6 +884,23 @@ class MainActivity : Activity() {
         label("Chat ID")
         box.addView(chatIn)
 
+        val cbSend = CheckBox(this).apply {
+            text = "Об отправке SMS в MAX"
+            isChecked = Prefs.tgOnSend(this@MainActivity)
+        }
+        val cbSession = CheckBox(this).apply {
+            text = "Об отвале сессии MAX"
+            isChecked = Prefs.tgOnSession(this@MainActivity)
+        }
+        val cbUnread = CheckBox(this).apply {
+            text = "О новых сообщениях в MAX"
+            isChecked = Prefs.tgOnUnread(this@MainActivity)
+        }
+        label("Что присылать")
+        box.addView(cbSend)
+        box.addView(cbSession)
+        box.addView(cbUnread)
+
         box.addView(TextView(this).apply {
             text = "Оповещения: каждая отправка в MAX, отвал сессии, тишина."
             textSize = 10f
@@ -905,6 +928,11 @@ class MainActivity : Activity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Сохранить") { _, _ ->
                 saveTg(tokenIn.text.toString().trim(), chatIn.text.toString().trim())
+                getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
+                    .putBoolean(Prefs.KEY_TG_ON_SEND, cbSend.isChecked)
+                    .putBoolean(Prefs.KEY_TG_ON_SESSION, cbSession.isChecked)
+                    .putBoolean(Prefs.KEY_TG_ON_UNREAD, cbUnread.isChecked)
+                    .apply()
                 toast("Сохранено")
             }
             .setNegativeButton("Отмена", null)
@@ -920,12 +948,26 @@ class MainActivity : Activity() {
 
     /** Пытаемся узнать, от кого непрочитанное, и отправляем в Телеграм. */
     private fun notifyUnread(count: Int) {
+        if (!Prefs.tgOnUnread(this)) return
         web.evaluateJavascript(UNREAD_JS) { raw ->
-            val name = try {
+            val s = try {
                 JSONTokener(raw).nextValue() as? String
             } catch (e: Exception) {
                 null
-            } ?: ""
+            } ?: return@evaluateJavascript
+
+            val o = try {
+                JSONObject(s)
+            } catch (e: Exception) {
+                return@evaluateJavascript
+            }
+            val loud = o.optInt("count", -1)
+            val name = o.optString("name", "")
+            val rows = o.optInt("rows", 0)
+
+            // Заглушённые чаты (серый счётчик) не считаем: они не требуют внимания.
+            if (loud == 0 && rows > 0) return@evaluateJavascript
+
             val from = if (name.isNotEmpty()) "\nОт: " + name else ""
             Tg.send(this, "MAX: новое сообщение, непрочитанных " + count + from)
         }
@@ -1626,18 +1668,28 @@ class MainActivity : Activity() {
         private val UNREAD_JS = """
             (function(){
               var names = document.querySelectorAll('h3');
+              var loud = 0, first = '';
               for (var i = 0; i < names.length; i++) {
                 var el = names[i];
                 var row = el.closest('button') || el.closest('li') || el.parentElement;
                 if (!row) continue;
-                var lines = (row.innerText || '').split('\n');
-                for (var j = 0; j < lines.length; j++) {
-                  if (/^\d{1,3}$/.test(lines[j].trim())) {
-                    return el.textContent.trim();
-                  }
+                var badge = null;
+                var all = row.querySelectorAll('*');
+                for (var j = 0; j < all.length; j++) {
+                  var t = (all[j].textContent || '').trim();
+                  if (/^\d{1,4}$/.test(t) && all[j].children.length === 0) { badge = all[j]; break; }
                 }
+                if (!badge) continue;
+                var bg = getComputedStyle(badge).backgroundColor || '';
+                var m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+                if (!m) continue;
+                var r = +m[1], g = +m[2], b = +m[3];
+                var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+                if (mx - mn < 25) continue;
+                loud++;
+                if (!first) first = el.textContent.trim();
               }
-              return '';
+              return JSON.stringify({ count: loud, name: first, rows: names.length });
             })()
         """.trimIndent()
 
