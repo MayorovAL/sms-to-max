@@ -90,7 +90,8 @@ object Prefs {
     fun tgOnSession(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_SESSION, true)
     fun tgOnUnread(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_TG_ON_UNREAD, true)
     fun relay(ctx: Context): String = sp(ctx).getString(KEY_RELAY, "") ?: ""
-    fun watchMuted(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_WATCH_MUTED, true)
+    // По умолчанию тихие чаты не считаем: "заглушил" значит "не беспокоить".
+    fun watchMuted(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_WATCH_MUTED, false)
 
     /** "all" - все чаты, "list" - только выбранные. */
     fun watchMode(ctx: Context): String = sp(ctx).getString(KEY_WATCH_MODE, "all") ?: "all"
