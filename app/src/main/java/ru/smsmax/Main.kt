@@ -177,14 +177,19 @@ object Journal {
 
 /** Оповещения владельцу в Telegram. Токен и chat id хранятся на телефоне. */
 object Tg {
+    // Одна очередь на все уведомления: иначе два запроса уходят одновременно
+    // и приходят в Телеграм в произвольном порядке.
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     fun send(ctx: Context, text: String, onDone: ((Boolean, String) -> Unit)? = null) {
-        val token = Prefs.tgToken(ctx)
-        val chat = Prefs.tgChat(ctx)
+        val app = ctx.applicationContext
+        val token = Prefs.tgToken(app)
+        val chat = Prefs.tgChat(app)
         if (token.isEmpty() || chat.isEmpty()) {
             onDone?.invoke(false, "не настроено")
             return
         }
-        Thread {
+        worker.execute {
             var ok = false
             var err = ""
             try {
@@ -209,7 +214,7 @@ object Tg {
                 err = e.message ?: "ошибка сети"
             }
             onDone?.invoke(ok, err)
-        }.start()
+        }
     }
 }
 
@@ -1405,7 +1410,8 @@ class MainActivity : Activity() {
                 val chatName = if (hereId == item.chat && hereTitle.isNotEmpty()) hereTitle else item.chat
                 Tg.send(
                     this,
-                    "SMS отправлено в MAX\nОт: " + item.from + "\nЧат: " + chatName + "\n\n" + item.text
+                    "SMS отправлено в MAX\n" + TIME_FMT.format(Date(item.receivedAt)) +
+                        "\nОт: " + item.from + "\nЧат: " + chatName + "\n\n" + item.text
                 )
             }
             getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
