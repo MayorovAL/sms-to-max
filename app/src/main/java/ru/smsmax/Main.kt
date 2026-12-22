@@ -533,7 +533,7 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             setPadding(dp(18), 0, dp(18), 0)
             movementMethod = ScrollingMovementMethod()
-            text = statusLine()
+            text = ""
         }
         panel.addView(log, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
 
@@ -776,12 +776,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun statusLine(): String =
-        "Чат: " + chatId.ifEmpty { "не задан" } +
-            " · от: " + Prefs.filterFrom(this).ifEmpty { "все" } +
-            " · текст: " + Prefs.filterText(this).ifEmpty { "любой" } +
-            " · шапка: " + if (Prefs.showFrom(this) || Prefs.showTime(this)) "да" else "нет"
-
     private fun isHere(id: String): Boolean = id.isNotEmpty() && currentUrl.endsWith("/" + id)
 
     private fun grabId() {
@@ -927,7 +921,7 @@ class MainActivity : Activity() {
                     .putString(Prefs.KEY_FROM, fromIn.text.toString().trim())
                     .putString(Prefs.KEY_TEXT, textIn.text.toString().trim())
                     .apply()
-                log.text = "Сохранено. " + statusLine()
+                log.text = "Вид сохранён"
                 refreshHealth()
                 if (newId.isEmpty()) web.loadUrl(HOME) else if (!isHere(newId)) openChat(newId) else drain()
                 showRules()
@@ -1279,7 +1273,7 @@ class MainActivity : Activity() {
     private fun probe() {
         web.evaluateJavascript(PROBE_JS) { raw ->
             runOnUiThread {
-                log.text = (raw ?: "(пусто)") + "\n\n" + statusLine()
+                log.text = (raw ?: "(пусто)")
             }
         }
     }
