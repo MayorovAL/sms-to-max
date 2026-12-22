@@ -1329,6 +1329,10 @@ class MainActivity : Activity() {
         val keep = JSONObject()
         val fresh = StringBuilder()
         var changed = 0
+        // Первый снимок после установки - только запоминаем счётчики, иначе
+        // прилетит пачка уведомлений про всё, что накопилось до этого.
+        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        val firstSnapshot = !prefs.contains(Prefs.KEY_UNREAD_MAP)
 
         for (i in 0 until arr.length()) {
             val c = arr.optJSONObject(i) ?: continue
@@ -1350,10 +1354,8 @@ class MainActivity : Activity() {
             }
         }
 
-        getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
-            .putString(Prefs.KEY_UNREAD_MAP, keep.toString())
-            .apply()
-
+        prefs.edit().putString(Prefs.KEY_UNREAD_MAP, keep.toString()).apply()
+        if (firstSnapshot) return
         if (changed > 0) Tg.send(this, "MAX: новые сообщения" + fresh)
     }
 
