@@ -19,10 +19,15 @@ Telegram. Нужен потому, что `api.telegram.org` в России б�
 |---|---|
 | Аккаунт Cloudflare | `be00536234a19520a1b2311923c06d56` (alexray197@gmail.com) |
 | Воркер | `tg-relay` |
-| Поддомен | `alexray197` |
-| Адрес | `https://tg-relay.alexray197.workers.dev` |
+| Рабочий адрес | `https://tg.filmis.space` (кастомный домен, зона `filmis.space`) |
+| Нерабочий адрес | `https://tg-relay.alexray197.workers.dev` |
 | Переменные | `TG_TOKEN`, `TG_CHAT`, `SECRET` (все три типа Secret) |
 | Код | этот файл, `worker.js` |
+
+**Почему не workers.dev.** В России `*.workers.dev` блокируется: TCP соединение
+устанавливается, а TLS-рукопожатие виснет и отваливается по таймауту. Поэтому у
+воркера заведён кастомный домен в зоне `filmis.space`, которая уже проксируется
+через Cloudflare, - `tg.filmis.space` открывается без VPN.
 
 Полный адрес для поля "Релей" в приложении - адрес плюс `/` и значение
 `SECRET`. Сам секрет в репозиторий не попадает, он в `docs/ACCESS.md`.
@@ -31,10 +36,10 @@ Telegram. Нужен потому, что `api.telegram.org` в России б�
 
 ```powershell
 # жив ли воркер
-curl.exe https://tg-relay.alexray197.workers.dev/
+curl.exe https://tg.filmis.space/
 
 # отправка в Telegram (подставьте свой SECRET)
-curl.exe -X POST "https://tg-relay.alexray197.workers.dev/<SECRET>" `
+curl.exe -X POST "https://tg.filmis.space/<SECRET>" `
   -H "Content-Type: application/json" -d "{\"text\":\"проверка\"}"
 ```
 
