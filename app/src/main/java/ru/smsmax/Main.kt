@@ -336,6 +336,9 @@ class MainActivity : Activity() {
     private lateinit var titleView: TextView
     private lateinit var clockView: TextView
     private lateinit var dotView: View
+    private lateinit var statusDot: View
+    private var hereId: String = ""
+    private var hereTitle: String = ""
 
     private var chatId: String = ""
     private var busy = false
@@ -372,6 +375,17 @@ class MainActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     currentUrl = url ?: ""
+                    web.evaluateJavascript(HERE_JS) { raw ->
+                        val s = try {
+                            JSONTokener(raw).nextValue() as? String
+                        } catch (e: Exception) {
+                            null
+                        } ?: return@evaluateJavascript
+                        val p = s.split("|", limit = 2)
+                        hereId = p.getOrNull(0)?.trim() ?: ""
+                        hereTitle = (p.getOrNull(1) ?: "").trim().removePrefix("Окно чата с ")
+                        runOnUiThread { refreshHealth() }
+                    }
                     refreshHealth()
                     if (!currentUrl.contains("max.ru")) return
                     if (pendingBody != null) injectNow() else drain()
@@ -421,10 +435,11 @@ class MainActivity : Activity() {
             setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener { toggleEnabled() }
         }
-        status.addView(View(this).apply {
+        statusDot = View(this).apply {
             background = circle(OK)
             layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
-        })
+        }
+        status.addView(statusDot)
         nowView = TextView(this).apply {
             textSize = 11f
             setTextColor(TEXT_DIM)
@@ -588,7 +603,11 @@ class MainActivity : Activity() {
 
     private fun health(): String {
         val state = if (Prefs.enabled(this)) "ВКЛ" else "ВЫКЛ"
-        val path = currentUrl.removePrefix("https://web.max.ru").ifEmpty { "нет чата" }
+        val where = when {
+            hereTitle.isNotEmpty() -> hereTitle + " (" + hereId + ")"
+            hereId.isNotEmpty() -> "чат " + hereId
+            else -> "чат не открыт"
+        }
         val last = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
             .getLong(Prefs.KEY_LAST_SENT, 0L)
         val ago = when {
@@ -598,17 +617,20 @@ class MainActivity : Activity() {
                 if (m < 1) "только что" else m.toString() + " мин назад"
             }
         }
-        return state + "  ·  " + path + "  ·  отправлено " + ago
+        return state + "  ·  " + where + "  ·  отправлено " + ago
     }
 
     private fun refreshHealth() {
+        if (!::dotView.isInitialized) return
         nowView?.text = health()
-        dotView.background = circle(if (Prefs.enabled(this)) OK else ERR)
+        val color = if (Prefs.enabled(this)) OK else ERR
+        dotView.background = circle(color)
+        statusDot.background = circle(color)
         clockView.text = TIME_FMT.format(Date()).take(5)
         toggleView.text = if (Prefs.enabled(this)) "Пересылка включена" else "Пересылка выключена"
         toggleView.setTextColor(if (Prefs.enabled(this)) OK else ERR)
         footerView.text = "Правил: " + Rules.all(this).size + "\n" +
-            (if (chatId.isEmpty()) "Чат не задан" else "Чат: " + chatId)
+            (if (hereTitle.isNotEmpty()) "Открыт: " + hereTitle else "Чат не открыт")
     }
 
     private fun circle(color: Int): GradientDrawable = GradientDrawable().apply {
@@ -1302,6 +1324,16 @@ class MainActivity : Activity() {
               var h2 = document.querySelector('h2');
               var t = h2 ? (h2.textContent||'').trim() : '';
               return (p || '-') + '|' + t;
+            })()
+        """.trimIndent()
+
+        /** Возвращает "id|название" текущего открытого чата. */
+        private val HERE_JS = """
+            (function(){
+              var p = location.pathname.replace(/^\/+/, '');
+              var h2 = document.querySelector('h2');
+              var t = h2 ? (h2.textContent||'').trim() : '';
+              return p + '|' + t;
             })()
         """.trimIndent()
 
