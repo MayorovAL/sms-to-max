@@ -262,26 +262,14 @@ class SmsReceiver : BroadcastReceiver() {
             return
         }
 
-        val targetChat: String
+        // Маршрут задают только правила. Нет правила - ничего не отправляем.
         val rule = Rules.match(context, from, body)
-        when {
-            rule != null -> {
-                targetChat = rule.chat
-                Journal.add(context, "ПРИНЯТО [" + rule.name + "]", from, body)
-            }
-            Prefs.passes(context, from, body) -> {
-                targetChat = Prefs.chat(context)
-                if (targetChat.isEmpty()) {
-                    Journal.add(context, "ОШИБКА чат не задан", from, body)
-                    return
-                }
-                Journal.add(context, "ПРИНЯТО", from, body)
-            }
-            else -> {
-                Journal.add(context, "ПРОПУЩЕНО", from, body)
-                return
-            }
+        if (rule == null) {
+            Journal.add(context, "ПРОПУЩЕНО (нет правила)", from, body)
+            return
         }
+        val targetChat = rule.chat
+        Journal.add(context, "ПРИНЯТО [" + rule.name + "]", from, body)
 
         Queue.add(
             context,
@@ -774,59 +762,68 @@ class MainActivity : Activity() {
         val list = Rules.all(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), 0)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            setBackgroundColor(PANEL)
         }
 
         box.addView(TextView(this).apply {
-            text = "Сверху вниз: первое совпадение выигрывает."
-            textSize = 10f
-            setTextColor(Color.GRAY)
-            setPadding(0, 0, 0, dp(6))
-        })
-
-        box.addView(TextView(this).apply {
-            text = "ПО УМОЛЧАНИЮ\nчат " + chatId.ifEmpty { "не задан" } +
-                " · от: " + Prefs.filterFrom(this@MainActivity).ifEmpty { "все" } +
-                " · текст: " + Prefs.filterText(this@MainActivity).ifEmpty { "любой" }
+            text = "Сверху вниз. Первое совпадение выигрывает."
             textSize = 11f
-            setTextColor(Color.parseColor("#1A73E8"))
-            setPadding(0, dp(8), 0, dp(8))
-            setOnClickListener { editDefault() }
+            setTextColor(TEXT_DIM)
+            setPadding(dp(6), dp(2), dp(6), dp(10))
         })
 
         if (list.isEmpty()) {
             box.addView(TextView(this).apply {
-                text = "Правил пока нет - всё идёт по умолчанию."
-                textSize = 11f
-                setTextColor(Color.GRAY)
-                setPadding(0, dp(4), 0, dp(8))
+                text = "Правил нет. Пока их нет, SMS никуда не пересылаются."
+                textSize = 12f
+                setTextColor(TEXT_DIM)
+                setPadding(dp(6), dp(6), dp(6), dp(16))
             })
         }
 
         list.forEach { r ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val label = TextView(this).apply {
-                text = r.name + "\nчат " + r.chat +
-                    " · от: " + r.from.ifEmpty { "любой" } +
-                    " · текст: " + r.text.ifEmpty { "любой" }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(TextView(this).apply {
+                text = r.name
+                textSize = 14f
+                setTextColor(TEXT)
+            })
+            col.addView(TextView(this).apply {
+                text = "чат " + r.chat +
+                    (if (r.from.isNotEmpty()) "  ·  от " + r.from else "") +
+                    (if (r.text.isNotEmpty()) "  ·  " + r.text else "")
                 textSize = 11f
-                setPadding(0, dp(8), 0, dp(8))
+                setTextColor(TEXT_DIM)
+                setPadding(0, dp(2), 0, 0)
+            })
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), dp(12), dp(6), dp(12))
                 setOnClickListener { editRule(r) }
             }
-            row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(btn("X") { removeRule(r) })
+            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(TextView(this).apply {
+                text = "\u2715"
+                textSize = 16f
+                setTextColor(TEXT_DIM)
+                setPadding(dp(12), dp(4), dp(6), dp(4))
+                setOnClickListener { removeRule(r) }
+            })
             box.addView(row)
+            box.addView(divider())
         }
 
         rulesDialog = AlertDialog.Builder(this)
             .setTitle("Куда пересылать")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Добавить правило") { _, _ -> editRule(null) }
+            .setPositiveButton("Добавить") { _, _ -> editRule(null) }
             .setNegativeButton("Закрыть", null)
             .create()
             .also { showDark(it) }
     }
-
     private fun editDefault() {
         rulesDialog?.dismiss()
 
