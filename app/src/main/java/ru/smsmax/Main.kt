@@ -148,6 +148,18 @@ object Prefs {
         }
     }
 
+    /** Обратный поиск: название чата по его id. "0" - это "Избранное". */
+    fun chatNameById(ctx: Context, id: String): String {
+        if (id == "0") return "Избранное"
+        val o = chatIds(ctx)
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val name = keys.next()
+            if (o.optString(name, "") == id) return name
+        }
+        return ""
+    }
+
     fun digits(s: String): String = s.filter { it.isDigit() }
 
     fun passes(ctx: Context, from: String, body: String): Boolean {
@@ -165,13 +177,15 @@ data class Rule(
     val name: String,
     val from: String,
     val text: String,
-    val chat: String
+    val chat: String,
+    val chatName: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("name", name)
         put("from", from)
         put("text", text)
         put("chat", chat)
+        put("chatName", chatName)
     }
 
     companion object {
@@ -179,7 +193,8 @@ data class Rule(
             name = o.optString("name", "Правило"),
             from = o.optString("from", ""),
             text = o.optString("text", ""),
-            chat = o.optString("chat", "")
+            chat = o.optString("chat", ""),
+            chatName = o.optString("chatName", "")
         )
     }
 }
@@ -315,6 +330,7 @@ data class PendingSms(
     val text: String,
     val receivedAt: Long,
     val chat: String = "",
+    val chatName: String = "",
     val attempts: Int = 0
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -322,6 +338,7 @@ data class PendingSms(
         put("text", text)
         put("at", receivedAt)
         put("chat", chat)
+        put("chatName", chatName)
         put("attempts", attempts)
     }
 
@@ -331,6 +348,7 @@ data class PendingSms(
             text = o.optString("text", ""),
             receivedAt = o.optLong("at", 0L),
             chat = o.optString("chat", ""),
+            chatName = o.optString("chatName", ""),
             attempts = o.optInt("attempts", 0)
         )
     }
@@ -421,7 +439,8 @@ class SmsReceiver : BroadcastReceiver() {
                 from = from,
                 text = body,
                 receivedAt = System.currentTimeMillis(),
-                chat = targetChat
+                chat = targetChat,
+                chatName = rule.chatName.ifEmpty { Prefs.chatNameById(context, targetChat) }
             )
         )
         // Запоминаем, до какого времени разобрали: чтобы досыл с диска не повторил.
@@ -505,6 +524,9 @@ class MainActivity : Activity() {
     private var currentUrl = ""
     private var pendingFromQueue: PendingSms? = null
     private var pendingBody: String? = null
+    private var sendingChat = ""       // id чата, в который идёт текущая отправка
+    private var sendingTitle = ""      // ожидаемое название этого чата в MAX
+    private var retryAfter = 0L        // до какого времени не повторять после ошибки
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -666,7 +688,7 @@ class MainActivity : Activity() {
         panel.addView(panelItem("#", "Взять ID чата") { grabId() })
         panel.addView(panelItem("\u2261", "Журнал") { showJournal() })
         panel.addView(divider())
-        panel.addView(panelItem("\u21BB", "Очередь") { drain() })
+        panel.addView(panelItem("\u21BB", "Очередь") { retryAfter = 0L; drain() })
         panel.addView(panelItem("\u2713", "Тест") { selfTest() })
         panel.addView(panelItem("\u2699", "Проба") { probe() })
         panel.addView(
@@ -891,7 +913,13 @@ class MainActivity : Activity() {
                     val rule = Rules.match(this, addr, body) ?: continue
                     Queue.add(
                         this,
-                        PendingSms(from = addr, text = body, receivedAt = date, chat = rule.chat)
+                        PendingSms(
+                            from = addr,
+                            text = body,
+                            receivedAt = date,
+                            chat = rule.chat,
+                            chatName = rule.chatName.ifEmpty { Prefs.chatNameById(this, rule.chat) }
+                        )
                     )
                     Journal.add(this, "ДОСЛАНО [" + rule.name + "]", addr, body)
                     queued++
@@ -1451,6 +1479,7 @@ class MainActivity : Activity() {
 
         list.forEach { r ->
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val nameForCheck = r.chatName.ifEmpty { Prefs.chatNameById(this, r.chat) }
             col.addView(TextView(this).apply {
                 text = r.name
                 textSize = 14f
@@ -1458,6 +1487,7 @@ class MainActivity : Activity() {
             })
             col.addView(TextView(this).apply {
                 text = "чат " + r.chat +
+                    (if (nameForCheck.isNotEmpty()) "  ·  " + nameForCheck else "") +
                     (if (r.from.isNotEmpty()) "  ·  от " + r.from else "") +
                     (if (r.text.isNotEmpty()) "  ·  " + r.text else "")
                 textSize = 11f
@@ -1583,6 +1613,13 @@ class MainActivity : Activity() {
             hint = "ID чата"
             inputType = InputType.TYPE_CLASS_NUMBER
         }
+        val chatNameIn = EditText(this).apply {
+            val known = existing?.chatName?.ifEmpty {
+                Prefs.chatNameById(this@MainActivity, existing?.chat ?: "")
+            } ?: ""
+            setText(known)
+            hint = "например Планета Связи"
+        }
         val fromIn = EditText(this).apply {
             setText(existing?.from ?: "")
             hint = "часть номера или пусто"
@@ -1605,17 +1642,22 @@ class MainActivity : Activity() {
                     null
                 } ?: raw
                 val got = s.split("|", limit = 2).getOrNull(0)?.trim() ?: ""
+                val gotTitle = (s.split("|", limit = 2).getOrNull(1) ?: "")
+                    .trim().removePrefix("Окно чата с ").trim()
                 runOnUiThread {
                     if (got.isEmpty() || got == "-") {
                         toast("Откройте нужный чат в MAX")
                     } else {
                         chatIn.setText(got)
-                        toast("Взял ID: " + got)
+                        chatNameIn.setText(gotTitle)
+                        toast("Взял ID: " + got + if (gotTitle.isNotEmpty()) " · " + gotTitle else "")
                     }
                 }
             }
         }, LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(chatRow)
+        label("Название чата в MAX - сверяется с шапкой перед отправкой")
+        box.addView(chatNameIn)
         label("Отправитель содержит")
         box.addView(fromIn)
         label("Текст содержит")
@@ -1626,15 +1668,19 @@ class MainActivity : Activity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Сохранить") { _, _ ->
                 val chat = chatIn.text.toString().trim()
+                val chatName = chatNameIn.text.toString().trim()
                 if (chat.isEmpty()) {
                     toast("Укажите ID чата")
+                } else if (chatName.isEmpty()) {
+                    toast("Укажите название чата - без него отправка не пойдёт")
                 } else {
                     val list = Rules.all(this).toMutableList()
                     val rule = Rule(
                         name = nameIn.text.toString().trim().ifEmpty { "Правило" },
                         from = fromIn.text.toString().trim(),
                         text = textIn.text.toString().trim(),
-                        chat = chat
+                        chat = chat,
+                        chatName = chatName
                     )
                     if (existing == null) {
                         list.add(rule)
@@ -1745,44 +1791,40 @@ class MainActivity : Activity() {
             .create().also { showDark(it) }
     }
 
+    /** Открыть список чатов: дальше SEND_JS сам находит нужный чат по названию. */
+    private fun openChatHome() {
+        web.loadUrl(HOME)
+    }
+
+    /**
+     * Прямой адрес web.max.ru/<id> MAX сейчас сбрасывает на список чатов,
+     * поэтому для отправки он не используется (оставлен для старого меню).
+     */
     private fun openChat(id: String) {
         web.loadUrl("https://web.max.ru/" + id)
+    }
+
+    private fun sameTitle(a: String, b: String): Boolean {
+        val na = a.replace(Regex("\\s+"), " ").trim()
+        val nb = b.replace(Regex("\\s+"), " ").trim()
+        return na.equals(nb, ignoreCase = true)
     }
 
     private fun drain() {
         if (busy) {
             // Сторож: если ответ из браузера не пришёл, не висим вечно.
-            if (System.currentTimeMillis() - busySince > 45_000L) {
+            if (System.currentTimeMillis() - busySince > 90_000L) {
                 Log.w(TAG, "watchdog: отправка зависла, повторяю")
-                val head = Queue.all(this).firstOrNull()
-                val retry = head?.chat?.ifEmpty { chatId } ?: chatId
                 // Гасим старую попытку в странице, иначе она допишет текст поверх новой.
                 web.evaluateJavascript("window.__seq = (window.__seq || 0) + 1;", null)
                 busy = false
                 pendingFromQueue = null
                 pendingBody = null
-
-                if (retry.isEmpty()) {
-                    web.reload()
-                    return
-                }
-                // В нужном чате - просто повторяем вставку, без перезагрузки.
-                if (hereId == retry && head != null) {
-                    log.text = "Повтор отправки в " + retry + "..."
-                    pendingFromQueue = head
-                    pendingBody = format(head)
-                    busy = true
-                    busySince = System.currentTimeMillis()
-                    injectNow()
-                } else {
-                    log.text = "Сброс: открываю чат " + retry + "..."
-                    openChat(retry)
-                }
-                return
-            } else {
-                return
+                retryAfter = System.currentTimeMillis() + 5_000L
             }
+            return
         }
+        if (System.currentTimeMillis() < retryAfter) return
         val items = Queue.all(this)
         if (items.isEmpty()) {
             Log.i(TAG, "drain: очередь пуста")
@@ -1798,19 +1840,33 @@ class MainActivity : Activity() {
             return
         }
 
+        val wantTitle = first.chatName.ifEmpty { Prefs.chatNameById(this, target) }
+        if (wantTitle.isEmpty()) {
+            // Без названия нельзя проверить, тот ли чат открыт - не отправляем.
+            retryAfter = System.currentTimeMillis() + 300_000L
+            log.text = "Не знаю название чата " + target + ": откройте его и нажмите \"ID\""
+            Log.w(TAG, "drain: нет названия чата " + target + ", не отправляю")
+            Journal.add(this, "ОШИБКА чат", first.from, "неизвестно название чата " + target)
+            return
+        }
+
         busy = true
         busySince = System.currentTimeMillis()
         pendingFromQueue = first
         pendingBody = format(first)
-        Log.i(TAG, "drain: беру SMS от " + first.from + " -> чат " + target)
+        sendingChat = target
+        sendingTitle = wantTitle
+        Log.i(TAG, "drain: беру SMS от " + first.from + " -> чат " + target + " (" + wantTitle + ")")
 
-        // Если нужный чат уже открыт - не перезагружаем страницу, шлём сразу.
-        if (hereId == target && hereTitle.isNotEmpty()) {
+        // Уже открыт именно этот чат (id и название в шапке совпадают) - шлём сразу.
+        // Иначе идём в список: SEND_JS найдёт строку с названием, кликнет её
+        // и ещё раз проверит заголовок и адрес перед вставкой.
+        if (hereId == target && hereTitle.isNotEmpty() && sameTitle(hereTitle, wantTitle)) {
             log.text = "Отправляю в " + hereTitle + "..."
             injectNow()
         } else {
-            log.text = "Открываю чат " + target + "..."
-            openChat(target)
+            log.text = "Открываю чат " + wantTitle + "..."
+            openChatHome()
         }
     }
 
@@ -1823,8 +1879,11 @@ class MainActivity : Activity() {
         busySince = System.currentTimeMillis()
         pendingFromQueue = null
         pendingBody = "ТЕСТ SMS→MAX " + System.currentTimeMillis()
+        sendingChat = SAVED_ID
+        sendingTitle = "Избранное"
+        retryAfter = 0L
         log.text = "Тест..."
-        if (isHere(SAVED_ID)) injectNow() else openChat(SAVED_ID)
+        if (hereId == SAVED_ID && sameTitle(hereTitle, sendingTitle)) injectNow() else openChatHome()
     }
 
     private fun injectNow() {
@@ -1833,6 +1892,8 @@ class MainActivity : Activity() {
         Log.i(TAG, "injectNow: вставляю " + body.length + " символов")
         val js = SEND_JS
             .replace("__BRIDGE__", BRIDGE)
+            .replace("__TITLE__", escape(sendingTitle))
+            .replace("__ID__", escape(sendingChat))
             .replace("__TEXT__", escape(body))
         web.evaluateJavascript(js, null)
     }
@@ -1862,6 +1923,7 @@ class MainActivity : Activity() {
         Log.i(TAG, "bridge: ok=" + ok + " stage=" + stage + " reason=" + reason)
 
         if (ok) {
+            retryAfter = 0L
             if (item != null) {
                 Queue.remove(this, item)
                 Journal.add(this, "ОТПРАВЛЕНО", item.from, item.text)
@@ -1884,22 +1946,19 @@ class MainActivity : Activity() {
             if (item != null && item.attempts + 1 >= MAX_ATTEMPTS) {
                 toast("SMS от " + item.from + " не ушло - проверьте телефон")
             }
+            // Не долбим MAX каждые 30 секунд: после ошибки даём паузу.
+            // При несовпадении названия чата пауза длиннее - само не исправится.
+            val next = (item?.attempts ?: 0) + 1
+            retryAfter = System.currentTimeMillis() + when {
+                stage == "chat" -> 300_000L
+                next >= 3 -> 300_000L
+                else -> 15_000L * next
+            }
         }
 
         pendingFromQueue = null
         busy = false
         refreshHealth()
-
-        // Страница могла уехать на список чатов: адрес верный, а маршрут не
-        // отрисован. Тогда просто грузим чат заново - это быстрее, чем ждать.
-        if (!ok && stage == "editor") {
-            val retryChat = item?.chat?.ifEmpty { chatId } ?: chatId
-            if (retryChat.isNotEmpty()) {
-                Log.w(TAG, "editor не найден, перезагружаю чат " + retryChat)
-                openChat(retryChat)
-                return
-            }
-        }
 
         web.postDelayed({
             drain()
@@ -1909,7 +1968,7 @@ class MainActivity : Activity() {
                 // так киоск стоит в нейтральном состоянии и не "залипает" в диалоге.
                 if (ok) web.loadUrl(HOME)
             }
-        }, if (ok) 500L else 60_000L)
+        }, if (ok) 500L else 0L)
     }
 
     private fun probe() {
@@ -2097,13 +2156,50 @@ class MainActivity : Activity() {
               function done(o){ try { B.onResult(JSON.stringify(o)); } catch(e){} }
 
               var MSGTEXT = '__TEXT__';
-              var WANT = MSGTEXT.trim();
+              var WANT_TITLE = '__TITLE__';
+              var WANT_ID = '__ID__';
               var SEQ = (window.__seq || 0) + 1;
               window.__seq = SEQ;
               function alive(){ return window.__seq === SEQ; }
 
-              var tries = 0;
-              var LIMIT = 80;
+              function norm(s){ return (s || '').replace(/\s+/g, ' ').trim(); }
+              function chatTitle(){
+                var h = document.querySelector('h2');
+                if (!h) return '';
+                var t = (h.textContent || '').trim();
+                var p = 'Окно чата с ';
+                if (t.indexOf(p) === 0) t = t.substring(p.length);
+                return norm(t);
+              }
+              function pathId(){
+                return decodeURIComponent(location.pathname.replace(/^\/+/, '').replace(/\/+$/, ''));
+              }
+              function isList(){
+                var h = document.querySelector('h2');
+                return !!h && norm(h.textContent) === 'Чаты';
+              }
+              function findRow(name){
+                var hs = document.querySelectorAll('h3');
+                var want = norm(name);
+                for (var i = 0; i < hs.length; i++) {
+                  if (norm(hs[i].textContent) === want) {
+                    var e = hs[i];
+                    return e.closest('button') || e.closest('a') || e.closest('li') || e.parentElement;
+                  }
+                }
+                return null;
+              }
+              // Проверяем и id в адресе, и НАЗВАНИЕ чата в шапке. Если MAX
+              // открыл не тот чат - текст не вставляем и не жмём "Отправить".
+              function wrongChat(){
+                if (WANT_TITLE && chatTitle() !== norm(WANT_TITLE)) {
+                  return 'открыт другой чат: "' + chatTitle() + '" (нужен "' + norm(WANT_TITLE) + '")';
+                }
+                if (WANT_ID && pathId() !== WANT_ID) {
+                  return 'адрес чата ' + (pathId() || '(нет)') + ' не совпадает с ' + WANT_ID;
+                }
+                return '';
+              }
 
               // Поле чистим перед вставкой: иначе текст копится с прошлой попытки.
               function clearEd(ed){
@@ -2127,10 +2223,14 @@ class MainActivity : Activity() {
               }
 
               function insert(ed){
+                var bad = wrongChat();
+                if (bad) { done({stage:'chat', ok:false, reason:bad}); return; }
                 clearEd(ed);
                 paste(ed);
                 setTimeout(function(){
                   if(!alive()) return;
+                  bad = wrongChat();
+                  if (bad) { done({stage:'chat', ok:false, reason:bad}); return; }
                   var btn = document.querySelector('[aria-label="Отправить сообщение"]');
                   if(!btn){ done({stage:'button', ok:false, reason:'кнопка отправки не появилась'}); return; }
                   btn.click();
@@ -2142,12 +2242,40 @@ class MainActivity : Activity() {
                 }, 800);
               }
 
+              var tries = 0;
+              var LIMIT = 140; // ~35 с: список MAX на этом телефоне грузится до ~10 с
+              var clickedAt = 0;
+              var clicks = 0;
+
               function step(){
                 if(!alive()) return;
                 var ed = document.querySelector('[data-lexical-editor="true"]');
-                if(ed){ insert(ed); return; }
+                if(ed){
+                  var bad = wrongChat();
+                  if(bad){ done({stage:'chat', ok:false, reason:bad}); return; }
+                  insert(ed); return;
+                }
+
+                if(isList()){
+                  // MAX сейчас сбрасывает прямой адрес чата на список. Поэтому
+                  // открываем чат кликом по строке с нужным названием, а не по URL.
+                  if(!clickedAt || (clicks < 2 && Date.now() - clickedAt > 8000)){
+                    var row = findRow(WANT_TITLE);
+                    if(row){
+                      clickedAt = Date.now();
+                      clicks++;
+                      try { row.click(); } catch(e) {}
+                    }
+                  }
+                  if(clicks >= 2 && clickedAt && Date.now() - clickedAt > 12000){
+                    done({stage:'chat', ok:false, reason:'чат "' + norm(WANT_TITLE) + '" не открылся из списка'});
+                    return;
+                  }
+                }
+
                 if(++tries > LIMIT){
-                  done({stage:'editor', ok:false, reason:'поле ввода не появилось за 20 с'});
+                  var where = isList() ? 'список чатов' : (chatTitle() || 'страница без чата');
+                  done({stage:'editor', ok:false, reason:'поле ввода не появилось за 35 с (' + where + ')'});
                   return;
                 }
                 setTimeout(step, 250);
