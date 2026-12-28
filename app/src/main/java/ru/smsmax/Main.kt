@@ -178,7 +178,8 @@ data class Rule(
     val from: String,
     val text: String,
     val chat: String,
-    val chatName: String = ""
+    val chatName: String = "",
+    val tg: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("name", name)
@@ -186,6 +187,7 @@ data class Rule(
         put("text", text)
         put("chat", chat)
         put("chatName", chatName)
+        put("tg", tg)
     }
 
     companion object {
@@ -194,7 +196,8 @@ data class Rule(
             from = o.optString("from", ""),
             text = o.optString("text", ""),
             chat = o.optString("chat", ""),
-            chatName = o.optString("chatName", "")
+            chatName = o.optString("chatName", ""),
+            tg = o.optBoolean("tg", false)
         )
     }
 }
@@ -315,6 +318,23 @@ object Tg {
             }
             onDone?.invoke(ok, err)
         }
+    }
+
+    /**
+     * Копия SMS в Telegram по галочке правила: уходит сразу при получении,
+     * не дожидаясь MAX и не завися от того, отправилось ли туда SMS.
+     */
+    fun sendRuleCopy(ctx: Context, rule: Rule, from: String, body: String, at: Long) {
+        val chatName = rule.chatName.ifEmpty { Prefs.chatNameById(ctx, rule.chat) }
+        val where = if (chatName.isNotEmpty()) chatName + " (" + rule.chat + ")" else rule.chat
+        val fmt = SimpleDateFormat("HH:mm dd.MM", Locale.getDefault())
+        send(
+            ctx,
+            "SMS от " + from + " - копия для ручной отправки\n" +
+                "В MAX: " + where + "\n" +
+                "Правило: " + rule.name + "\n" +
+                fmt.format(Date(at)) + "\n\n" + body
+        )
     }
 
     /** Тело ответа для журнала: Telegram объясняет отказ внятно. */
@@ -443,6 +463,8 @@ class SmsReceiver : BroadcastReceiver() {
                 chatName = rule.chatName.ifEmpty { Prefs.chatNameById(context, targetChat) }
             )
         )
+        // Галочка правила: копия в Telegram уходит сразу, MAX её не ждёт.
+        if (rule.tg) Tg.sendRuleCopy(context, rule, from, body, System.currentTimeMillis())
         // Запоминаем, до какого времени разобрали: чтобы досыл с диска не повторил.
         context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
             .putLong(Prefs.KEY_LAST_SMS_DATE, System.currentTimeMillis())
@@ -922,6 +944,7 @@ class MainActivity : Activity() {
                         )
                     )
                     Journal.add(this, "ДОСЛАНО [" + rule.name + "]", addr, body)
+                    if (rule.tg) Tg.sendRuleCopy(this, rule, addr, body, date)
                     queued++
                 }
             }
@@ -1488,6 +1511,7 @@ class MainActivity : Activity() {
             col.addView(TextView(this).apply {
                 text = "чат " + r.chat +
                     (if (nameForCheck.isNotEmpty()) "  ·  " + nameForCheck else "") +
+                    (if (r.tg) "  ·  в TG" else "") +
                     (if (r.from.isNotEmpty()) "  ·  от " + r.from else "") +
                     (if (r.text.isNotEmpty()) "  ·  " + r.text else "")
                 textSize = 11f
@@ -1558,6 +1582,18 @@ class MainActivity : Activity() {
         box.addView(fromIn)
         label("Текст содержит")
         box.addView(textIn)
+        val tgCopy = CheckBox(this).apply {
+            text = "Отправлять так же в Telegram"
+            textSize = 13f
+            isChecked = existing?.tg ?: false
+        }
+        box.addView(tgCopy)
+        box.addView(TextView(this).apply {
+            text = "Копия уйдёт в Telegram сразу при получении SMS, даже если MAX не отправит. Переслать в MAX можно вручную."
+            textSize = 10f
+            setTextColor(Color.GRAY)
+            setPadding(0, 0, 0, dp(4))
+        })
 
         AlertDialog.Builder(this)
             .setTitle("По умолчанию")
@@ -1680,7 +1716,8 @@ class MainActivity : Activity() {
                         from = fromIn.text.toString().trim(),
                         text = textIn.text.toString().trim(),
                         chat = chat,
-                        chatName = chatName
+                        chatName = chatName,
+                        tg = tgCopy.isChecked
                     )
                     if (existing == null) {
                         list.add(rule)
