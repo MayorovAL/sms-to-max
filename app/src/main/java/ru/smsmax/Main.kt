@@ -438,6 +438,7 @@ class SmsReceiver : BroadcastReceiver() {
 
         val body = parts.joinToString("") { it.displayMessageBody ?: "" }
         val from = parts[0].displayOriginatingAddress ?: "неизвестный"
+        val smsAt = parts.maxOf { it.timestampMillis }
 
         if (!Prefs.enabled(context)) {
             Journal.add(context, "ВЫКЛЮЧЕНО", from, body)
@@ -466,9 +467,12 @@ class SmsReceiver : BroadcastReceiver() {
         // Галочка правила: копия в Telegram уходит сразу, MAX её не ждёт.
         if (rule.tg) Tg.sendRuleCopy(context, rule, from, body, System.currentTimeMillis())
         // Запоминаем, до какого времени разобрали: чтобы досыл с диска не повторил.
-        context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE).edit()
-            .putLong(Prefs.KEY_LAST_SMS_DATE, System.currentTimeMillis())
-            .apply()
+        // Дата SMS из базы может быть на десятки миллисекунд позже, чем
+        // System.currentTimeMillis() в момент приёма: тогда досыл после
+        // перезапуска считал SMS новой и отправлял повторно. Берём максимум.
+        val sp = context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+        val mark = maxOf(sp.getLong(Prefs.KEY_LAST_SMS_DATE, 0L), System.currentTimeMillis(), smsAt)
+        sp.edit().putLong(Prefs.KEY_LAST_SMS_DATE, mark).apply()
         notifyCaught(context, from, body)
 
         MainActivity.current?.onNewSms()

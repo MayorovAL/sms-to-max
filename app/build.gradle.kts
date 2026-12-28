@@ -11,8 +11,8 @@ android {
         applicationId = "ru.smsmax"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.4.3"
+        versionCode = 8
+        versionName = "0.4.4"
     }
 
     // Постоянный ключ подписи. Без него CI подписывает каждую сборку новым
