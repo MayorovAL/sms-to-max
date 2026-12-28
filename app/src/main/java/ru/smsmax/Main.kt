@@ -1582,18 +1582,6 @@ class MainActivity : Activity() {
         box.addView(fromIn)
         label("Текст содержит")
         box.addView(textIn)
-        val tgCopy = CheckBox(this).apply {
-            text = "Отправлять так же в Telegram"
-            textSize = 13f
-            isChecked = existing?.tg ?: false
-        }
-        box.addView(tgCopy)
-        box.addView(TextView(this).apply {
-            text = "Копия уйдёт в Telegram сразу при получении SMS, даже если MAX не отправит. Переслать в MAX можно вручную."
-            textSize = 10f
-            setTextColor(Color.GRAY)
-            setPadding(0, 0, 0, dp(4))
-        })
 
         AlertDialog.Builder(this)
             .setTitle("По умолчанию")
@@ -1698,6 +1686,18 @@ class MainActivity : Activity() {
         box.addView(fromIn)
         label("Текст содержит")
         box.addView(textIn)
+        val tgCopy = CheckBox(this).apply {
+            text = "Отправлять так же в Telegram"
+            textSize = 13f
+            isChecked = existing?.tg ?: false
+        }
+        box.addView(tgCopy)
+        box.addView(TextView(this).apply {
+            text = "Копия уйдёт в Telegram сразу при получении SMS, даже если MAX не отправит. Переслать в MAX можно вручную."
+            textSize = 10f
+            setTextColor(Color.GRAY)
+            setPadding(0, 0, 0, dp(4))
+        })
 
         AlertDialog.Builder(this)
             .setTitle(if (existing == null) "Новое правило" else "Правило")
